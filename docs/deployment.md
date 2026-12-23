@@ -21,13 +21,11 @@ The former server ran at `cubetimer.cc`, and its database is lost. Released apps
 
 ## First deployment
 
-1. Create the database near your users. To guarantee that the data stays in the EU, pass `--jurisdiction eu` instead of `--location`; that can only be chosen now.
+1. The database `cubesync` exists in Western Europe, and `wrangler.jsonc` has its id. To deploy to another account, create one there and replace the id. `--jurisdiction eu` instead of `--location` guarantees that the data stays in the EU; neither can be changed later.
 
    ```bash
-   npx wrangler d1 create cubesync --location weur --binding DB
+   npx wrangler d1 create cubesync --location weur
    ```
-
-   `wrangler.jsonc` must end up with the printed id as `database_id` and with a single entry in `d1_databases`, whose binding is `DB`. Correct it by hand if Wrangler did not update it or added a second entry.
 
 2. Check `vars` in `wrangler.jsonc`. `GOOGLE_CLIENT_IDS` is empty in the repository and must be filled in if Google sign-in is used. After any change to `vars`, run `npm run generate` and commit `worker-configuration.d.ts` too, or CI fails.
 
@@ -51,16 +49,14 @@ The former server ran at `cubetimer.cc`, and its database is lost. Released apps
 
    A confidential Google client also needs `GOOGLE_CLIENT_SECRET`.
 
-5. Commit `wrangler.jsonc` with the database id. The deploy workflow needs it.
-
-6. Check the result. The first command must print `{"status":"ready"}`. Then watch a real client register and synchronize. If the native apps are refused before their requests reach the Worker, look for a bot protection feature of the zone and exclude `api.cubetimer.dev` from it.
+5. Check the result. The first command must print `{"status":"ready"}`. Then watch a real client register and synchronize. If the native apps are refused before their requests reach the Worker, look for a bot protection feature of the zone and exclude `api.cubetimer.dev` from it.
 
    ```bash
    curl https://api.cubetimer.dev/health/ready
    npx wrangler tail
    ```
 
-7. Create an admin account, if you want one: `npm run create-admin -- --remote`.
+6. Create an admin account, if you want one: `npm run create-admin -- --remote`.
 
 Afterwards, delete the repository secrets `DEPLOY_HOST`, `DEPLOY_USER`, and `DEPLOY_SSH_KEY`, which belonged to the former server.
 

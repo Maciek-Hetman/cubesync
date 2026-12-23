@@ -9,8 +9,7 @@
     {
       "binding": "DB",
       "database_name": "cubesync",
-      // Replace with the id printed by `npx wrangler d1 create cubesync`.
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      "database_id": "fcc75f14-849a-43d7-b4e3-dc3895d0af7a",
       "migrations_dir": "migrations"
     }
   ],
