@@ -1,10 +1,7 @@
 .env
-bin/
-coverage.out
-*.test
-*.log
 .DS_Store
 .agents/
+*.log
 
 node_modules/
 .wrangler/
