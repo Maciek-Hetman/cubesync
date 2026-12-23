@@ -117,6 +117,10 @@ describe("database helpers", () => {
     const batch = env.DB.batch([guard(env.DB, "(SELECT sync_revision FROM users WHERE id = ?) = 0", "gone")]);
     expect(isGuardFailure(await batch.catch((reason: unknown) => reason))).toBe(true);
   });
+  it("numbers changes above every cursor of the former server", async () => {
+    const first = env.DB.prepare("SELECT seq FROM sqlite_sequence WHERE name = 'change_log'").first<number>("seq");
+    expect(await first).toBeGreaterThanOrEqual(1_000_000_000);
+  });
   it("recognizes unique violations by column", async () => {
     const { email } = await createUser();
     const error = await env.DB.prepare("INSERT INTO users (id, email, created_at, updated_at) VALUES ('x', ?, '', '')")

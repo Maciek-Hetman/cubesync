@@ -1,4 +1,4 @@
--- Prints the former PostgreSQL database as SQL that loads into an empty D1
+-- Prints a database of the former PostgreSQL server as SQL that loads into an empty D1
 -- database with the schema of migrations/0001_initial.sql. Reads one
 -- consistent snapshot and changes nothing. See docs/deployment.md.
 --
@@ -135,6 +135,7 @@ SELECT pg_temp.insert_row('processed_mutations', 'user_id,device_id,mutation_id,
   pg_temp.lit(created_at))
 FROM processed_mutations;
 
+-- Keeps the ids, which clients hold as cursors. New ones continue from the start set in the migration.
 SELECT pg_temp.insert_row('change_log',
   'change_id,user_id,entity_type,entity_id,operation,version,payload,created_at',
   pg_temp.lit(change_id), pg_temp.lit(user_id), pg_temp.lit(entity_type), pg_temp.lit(entity_id),
@@ -151,15 +152,5 @@ SELECT pg_temp.insert_row('request_errors', 'id,created_at,user_id,method,route,
   pg_temp.lit(id), pg_temp.lit(created_at), pg_temp.lit(user_id), pg_temp.lit(method), pg_temp.lit(route),
   pg_temp.lit(status_code), pg_temp.lit(code), pg_temp.lit(message))
 FROM request_errors;
-
--- Clients hold change_log ids as cursors, so D1 must continue after the last id
--- PostgreSQL ever handed out, not after the largest one that still exists.
-SELECT 'DELETE FROM sqlite_sequence WHERE name IN (''change_log'', ''request_errors'');';
-SELECT format('INSERT INTO sqlite_sequence (name, seq) VALUES (''change_log'', %s);',
-  greatest((SELECT max(change_id) FROM change_log), CASE WHEN is_called THEN last_value ELSE 0 END))
-FROM change_log_change_id_seq;
-SELECT format('INSERT INTO sqlite_sequence (name, seq) VALUES (''request_errors'', %s);',
-  greatest((SELECT max(id) FROM request_errors), CASE WHEN is_called THEN last_value ELSE 0 END))
-FROM request_errors_id_seq;
 
 COMMIT;

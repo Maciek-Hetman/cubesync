@@ -3,7 +3,7 @@
   "name": "cubesync",
   "main": "src/index.ts",
   "compatibility_date": "2026-12-17",
-  // Uncomment at cutover: this moves the production hostname onto the Worker.
+  // Uncomment to serve the production hostname. See docs/deployment.md.
   // "routes": [{ "pattern": "api.cubetimer.cc", "custom_domain": true }],
   "d1_databases": [
     {

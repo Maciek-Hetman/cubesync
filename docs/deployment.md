@@ -1,18 +1,16 @@
 # Deployment
 
-CubeSync runs as one Cloudflare Worker (`cubesync`) with one D1 database. This guide covers setting that up, moving the data from the former VPS installation, and operating it afterwards.
+CubeSync runs as one Cloudflare Worker (`cubesync`) with one D1 database. This guide covers setting that up, restoring a backup of the former PostgreSQL server, and operating it afterwards.
 
 Run all commands from a checkout of this repository after `npm ci`, with Node.js 22.18 or newer. `npx wrangler login` signs you in.
 
 ## Prerequisites
 
 - **The Workers Paid plan.** It is required. The free plan allows 10 ms of CPU time per request, and hashing one password with Argon2id takes far more. If the Worker was deployed before the upgrade, deploy it again afterwards.
-- **The domain as an active zone in the same Cloudflare account.** A Worker's custom domain only works there. If `cubetimer.cc` still uses other nameservers, add it to Cloudflare first and copy *every* DNS record, including the SPF and DKIM records of the mail domain. Keep all records "DNS only" for now so that Caddy can continue to renew its certificates.
-- **A Resend API key** for the verified sending domain. The `SMTP_PASSWORD` of the VPS installation is such a key and can be reused.
+- **The domain as an active zone in the same Cloudflare account.** A Worker's custom domain only works there. If `cubetimer.cc` still uses other nameservers, add it to Cloudflare first and copy the DNS records, including the SPF and DKIM records of the mail domain.
+- **A Resend API key** for the verified sending domain.
 
 ## First deployment
-
-This leaves the VPS in charge of `api.cubetimer.cc`. The Worker gets a `workers.dev` address.
 
 1. Create the database near your users. To guarantee that the data stays in the EU, pass `--jurisdiction eu` instead of `--location`; that can only be chosen now.
 
@@ -22,7 +20,7 @@ This leaves the VPS in charge of `api.cubetimer.cc`. The Worker gets a `workers.
 
    Put the printed id in `database_id` in `wrangler.jsonc`. Keep the binding name `DB`.
 
-2. Check `vars` in `wrangler.jsonc` against the VPS's `/opt/cubetimer/.env`, using the [table below](#settings-of-the-vps-installation). `GOOGLE_CLIENT_IDS` is empty in the repository and must be filled in if Google sign-in is used.
+2. Check `vars` in `wrangler.jsonc`. `GOOGLE_CLIENT_IDS` is empty in the repository and must be filled in if Google sign-in is used.
 
 3. Leave `routes` commented out. Create the tables and deploy:
 
@@ -31,12 +29,15 @@ This leaves the VPS in charge of `api.cubetimer.cc`. The Worker gets a `workers.
    npm run deploy
    ```
 
+   The Worker gets a `workers.dev` address.
+
 4. Set the secrets. Each command prompts for the value. Until `JWT_SECRET` is set, every request is answered with 500.
 
    ```bash
-   npx wrangler secret put JWT_SECRET            # the value from the VPS, unchanged
-   npx wrangler secret put RESEND_API_KEY        # the SMTP_PASSWORD from the VPS
-   npx wrangler secret put GOOGLE_CLIENT_SECRET  # only if the VPS has one
+   openssl rand -base64 48                       # a new value for JWT_SECRET
+   npx wrangler secret put JWT_SECRET
+   npx wrangler secret put RESEND_API_KEY
+   npx wrangler secret put GOOGLE_CLIENT_SECRET  # only for a confidential Google client
    ```
 
 5. Check it:
@@ -45,78 +46,56 @@ This leaves the VPS in charge of `api.cubetimer.cc`. The Worker gets a `workers.
    curl https://cubesync.<your-subdomain>.workers.dev/health/ready   # {"status":"ready"}
    ```
 
-Do not register accounts yet: the import refuses a database that already has users.
+6. If there is a backup of the former server, [restore it](#restoring-a-backup-of-the-former-server) now. The import refuses a database that already has users.
 
-For an installation without existing data, skip to step 5 of the [cutover](#cutover) and then run `npm run create-admin -- --remote`.
-
-### Settings of the VPS installation
-
-| VPS `.env` | Now |
-| --- | --- |
-| `JWT_SECRET` | secret, **same value** |
-| `SMTP_PASSWORD` | secret `RESEND_API_KEY`, same value |
-| `SMTP_FROM` | `EMAIL_FROM` |
-| `GOOGLE_CLIENT_SECRET` | secret, same value |
-| `PUBLIC_URL` | same name, **same value** |
-| `APP_ENV`, `CLIENT_URL`, `ALLOWED_ORIGINS`, `GOOGLE_CLIENT_IDS`, `LOG_ONE_TIME_LINKS`, `ACCESS_TOKEN_TTL`, `REFRESH_TOKEN_TTL`, `MAX_SYNC_MUTATIONS`, `MAX_SYNC_CHANGES`, `MAX_SYNC_RESPONSE_BYTES`, `INACTIVE_DEVICE_WINDOW` | same names |
-| `DOMAIN` | `routes` in `wrangler.jsonc` |
-| `RETENTION_RUN_INTERVAL` | `triggers.crons` in `wrangler.jsonc` |
-| `TRUSTED_PROXIES` | gone; Cloudflare supplies the client address |
-| `ENABLE_COMPRESSION` | gone; Cloudflare compresses responses |
-| `DATABASE_URL`, `POSTGRES_PASSWORD`, `HTTP_ADDRESS`, `API_BIND`, `API_PORT`, `CUBESYNC_IMAGE`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_STARTTLS` | gone |
-| `WEB_DOMAIN`, `WEB_ROOT` | stay on the VPS; they belong to the web app |
-
-## Moving the data from the VPS
-
-Sessions survive the move: refresh tokens are copied with the data, and access tokens stay valid because `JWT_SECRET` and `PUBLIC_URL` do not change. Clients keep working offline while the API is down and synchronize afterwards.
-
-Only `api.cubetimer.cc` moves. Caddy on the VPS also serves the web app at `cubetimer.cc` and `www.cubetimer.cc`, so **the VPS, or another web host, must stay**.
-
-### Before the cutover
-
-1. The export needs the final database schema of the Go service. This must print `6`; otherwise update the VPS to the latest release first.
+7. Connect the hostname: uncomment `routes` in `wrangler.jsonc`, then deploy from a terminal.
 
    ```bash
-   ssh <vps> 'cd /opt/cubetimer && docker compose exec -T postgres \
-     psql -U cubetimer -d cubetimer -Atc "SELECT max(version_id) FROM goose_db_version"'
+   npm run deploy
    ```
 
-2. Lower the TTL of the `api` DNS records to 60 seconds, at least one old TTL ahead of time.
+   If `api.cubetimer.cc` still has a DNS record for the former server, Wrangler asks whether to replace it. Confirm. Creating the certificate can take a few minutes. The `workers.dev` address stops working. Commit the changes to `wrangler.jsonc`.
 
-3. Do not push a `v*` tag until the cutover is finished. Once `routes` is enabled, a deployment from CI replaces the DNS record without asking.
-
-4. Rehearse. The export only reads, so it can run against the live service. Note the bookmark printed by the first command, go through steps 2 to 4 of the cutover, and then empty the database again:
+8. Check the result, and watch a real client register and synchronize:
 
    ```bash
-   npx wrangler d1 time-travel info DB                          # before the import
-   npx wrangler d1 time-travel restore DB --bookmark=<bookmark> # after the rehearsal
+   curl https://api.cubetimer.cc/health/ready
+   npx wrangler tail
    ```
 
-   The restore overwrites the database in place. While the VPS is running, the verification may show small differences.
+9. Create an admin account, if you want one: `npm run create-admin -- --remote`.
 
-### Cutover
+This Worker serves only the API. The web app at `cubetimer.cc`, which the former server also hosted, needs its own hosting.
 
-The API is unavailable from step 1 until the new DNS record has spread.
+## Restoring a backup of the former server
 
-1. Stop the Go API. This freezes the data. Caddy keeps serving the web app and answers API requests with 502, which clients retry. Then take a final backup.
+The former PostgreSQL server wrote daily backups named `cubesync-<time>.dump`. One of them restores all accounts, passwords, solves, and sessions up to that time. This needs Docker and `jq`. The files contain password hashes and email addresses, so keep them private and outside the repository.
+
+1. Load the backup into a temporary database:
 
    ```bash
-   ssh <vps> 'cd /opt/cubetimer && docker compose stop api && ./backup.sh'
+   docker run -d --name cubesync-restore -e POSTGRES_HOST_AUTH_METHOD=trust postgres:18-alpine
+   sleep 10
+   docker exec cubesync-restore createdb -U postgres cubetimer
+   docker exec -i cubesync-restore pg_restore -U postgres -d cubetimer --no-owner --no-privileges --exit-on-error < cubesync-<time>.dump
    ```
 
-2. Export. The file contains password hashes and email addresses, so keep it outside the repository and private.
+   The export needs the final schema of the Go service. This must print `6`:
+
+   ```bash
+   docker exec cubesync-restore psql -U postgres -d cubetimer -Atc "SELECT max(version_id) FROM goose_db_version"
+   ```
+
+2. Export it. If this fails, it names the offending row and the file must not be imported.
 
    ```bash
    umask 077; mkdir -p ~/cubesync-migration
-   ssh <vps> 'cd /opt/cubetimer && docker compose exec -T postgres \
-     psql -U cubetimer -d cubetimer -X -At -v ON_ERROR_STOP=1 -f -' \
+   docker exec -i cubesync-restore psql -U postgres -d cubetimer -X -At -v ON_ERROR_STOP=1 -f - \
      < scripts/export-postgres.sql > ~/cubesync-migration/cubesync.sql.partial \
      && mv ~/cubesync-migration/cubesync.sql.partial ~/cubesync-migration/cubesync.sql
    ```
 
-   If the command fails, it names the offending row and leaves only the `.partial` file, which must not be imported.
-
-3. Import. It is all or nothing: after an error the database is unchanged and the command can be repeated. `tx_guard_failed` means that the database already contains users.
+3. Import it. It is all or nothing: after an error the database is unchanged and the command can be repeated. `tx_guard_failed` means that the database already contains users.
 
    ```bash
    npx wrangler d1 execute DB --remote --file ~/cubesync-migration/cubesync.sql
@@ -125,80 +104,19 @@ The API is unavailable from step 1 until the new DNS record has spread.
 4. Verify. `diff` must print nothing:
 
    ```bash
-   ssh <vps> 'cd /opt/cubetimer && docker compose exec -T postgres \
-     psql -U cubetimer -d cubetimer -XAt -f -' \
+   docker exec -i cubesync-restore psql -U postgres -d cubetimer -XAt -f - \
      < scripts/verify-migration.sql > ~/cubesync-migration/postgres.txt
    npx wrangler d1 execute DB --remote --json --command "$(cat scripts/verify-migration.sql)" \
      | jq -r '.[].results[].summary' > ~/cubesync-migration/d1.txt
    diff ~/cubesync-migration/postgres.txt ~/cubesync-migration/d1.txt
    ```
 
-   Client cursors are change ids, so numbering must continue where PostgreSQL stopped. These two must print the same number:
+5. Clean up: `docker rm -f -v cubesync-restore`, and delete `~/cubesync-migration` once you no longer need it.
 
-   ```bash
-   ssh <vps> 'cd /opt/cubetimer && docker compose exec -T postgres \
-     psql -U cubetimer -d cubetimer -Atc "SELECT last_value FROM change_log_change_id_seq"'
-   npx wrangler d1 execute DB --remote --command "SELECT seq FROM sqlite_sequence WHERE name = 'change_log'"
-   ```
+What to expect afterwards:
 
-   Then sign in with an existing account through the `workers.dev` address. This only adds a refresh token:
-
-   ```bash
-   read -rsp 'Password: ' PW; echo
-   jq -n --arg p "$PW" '{email: "you@example.com", password: $p}' \
-     | curl -i -H 'Content-Type: application/json' -d @- https://cubesync.<your-subdomain>.workers.dev/v1/auth/login
-   ```
-
-   Up to this point nothing has moved. To give up, start the Go API again with `docker compose start api`.
-
-5. Move the hostname. Write down the current `A` and `AAAA` records of `api.cubetimer.cc`, uncomment `routes` in `wrangler.jsonc`, and deploy from a terminal:
-
-   ```bash
-   npm run deploy
-   ```
-
-   Wrangler reports that a DNS record for the hostname exists and asks whether to replace it. Confirm. Cloudflare then creates the new record and the certificate, which can take a few minutes. The `workers.dev` address stops working. Commit the change to `wrangler.jsonc`.
-
-6. Smoke test:
-
-   ```bash
-   curl https://api.cubetimer.cc/health/ready
-   npx wrangler tail    # shows requests live
-   ```
-
-   In `wrangler tail`, watch a real client synchronize without signing in again. Record a solve on one device and see it arrive on another. Request a password reset and check that the email arrives. If Google sign-in is used, try it.
-
-7. Delete `~/cubesync-migration` once you no longer need it.
-
-### Rolling back to the VPS
-
-1. In the Cloudflare dashboard, remove the custom domain from the Worker, then restore the old `A` and `AAAA` records, DNS only. Comment out `routes` again so that the next deployment does not take the hostname back.
-2. If clients have already written to D1, advance the sequence first. Otherwise clients whose cursors come from D1 would miss changes. Use the `seq` from D1's `sqlite_sequence`:
-
-   ```sql
-   SELECT setval('change_log_change_id_seq', <seq>);
-   ```
-
-3. Start the Go API: `docker compose start api`.
-
-Everything written to D1 since the cutover is missing on the VPS:
-
-- New accounts, password changes, and account deletions are undone.
-- Solves and sessions remain on the devices that recorded or received them, but those devices consider them synchronized and do not upload them again. Later edits to them are reported as conflicts or rejected.
-- Clients that refreshed their session have to sign in again.
-
-So decide quickly. After real use of D1, fixing the Worker is better than going back.
-
-### Decommissioning
-
-Wait until you are sure not to roll back, for example two weeks. Then, on the VPS:
-
-1. Copy the last file from `/var/backups/cubesync` to a safe place, and stop the backup timer: `sudo systemctl disable --now cubesync-backup.timer`.
-2. Remove the `{$DOMAIN}` site from `deploy/Caddyfile`, and the `api`, `migrate`, and `postgres` services as well as Caddy's `depends_on` from `compose.yaml`. Keep the `caddy` service.
-3. Apply it: `docker compose up -d --remove-orphans`, then check that `https://cubetimer.cc` still works.
-4. Delete the PostgreSQL volume and the secrets in `.env` that only the API used.
-
-In GitHub, delete the repository secrets `DEPLOY_HOST`, `DEPLOY_USER`, and `DEPLOY_SSH_KEY`.
+- Users stay signed in if their refresh token is in the backup and has not expired. Everyone else signs in again with the same password. The old `JWT_SECRET` is not needed.
+- Whatever was synchronized after the backup exists only on the devices that hold it. They consider it synchronized and do not upload it again by themselves.
 
 ## Releases
 
@@ -226,7 +144,7 @@ npx wrangler d1 time-travel info DB --timestamp=2026-12-01T12:00:00Z
 npx wrangler d1 time-travel restore DB --timestamp=2026-12-01T12:00:00Z
 ```
 
-A restore overwrites the database in place, and it prints a bookmark that undoes it. After restoring to an earlier time, clients are in the same situation as after a [rollback to the VPS](#rolling-back-to-the-vps): advance the numbering beyond the last id that was handed out before you let them back in.
+A restore overwrites the database in place, and it prints a bookmark that undoes it. After restoring to an earlier time, changes made since then exist only on the devices that hold them. Clients would also skip new changes whose ids they have already seen, so advance the numbering beyond the last id that was handed out before you let them back in.
 
 ```sql
 UPDATE sqlite_sequence SET seq = <last seq before the restore> WHERE name = 'change_log';

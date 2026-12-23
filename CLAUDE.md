@@ -85,4 +85,4 @@ Races are tested deterministically by running the competing operation right befo
 
 ## Operations
 
-[docs/deployment.md](docs/deployment.md) covers setup, the move from the former VPS, releases, backups, and rollback. `scripts/export-postgres.sql` and `scripts/verify-migration.sql` exist for that move. [docs/AUDIT_REPORT.md](docs/AUDIT_REPORT.md) is a historical audit of the former Go implementation.
+[docs/deployment.md](docs/deployment.md) covers setup, restoring a backup of the former PostgreSQL server, releases, and backups. `scripts/export-postgres.sql` and `scripts/verify-migration.sql` exist for that restore. [docs/AUDIT_REPORT.md](docs/AUDIT_REPORT.md) is a historical audit of the former Go implementation.

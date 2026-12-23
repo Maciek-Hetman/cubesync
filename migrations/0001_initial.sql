@@ -134,6 +134,9 @@ CREATE TABLE change_log (
     created_at TEXT NOT NULL
 );
 CREATE INDEX change_log_user_cursor_idx ON change_log (user_id, change_id);
+-- Clients may still hold cursors from the former PostgreSQL server. Starting far
+-- above them keeps such a cursor from hiding new changes.
+INSERT INTO sqlite_sequence (name, seq) VALUES ('change_log', 1000000000);
 
 CREATE TABLE request_stats_hourly (
     bucket_hour TEXT NOT NULL,
