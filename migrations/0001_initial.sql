@@ -107,7 +107,8 @@ CREATE TABLE solves (
     FOREIGN KEY (user_id, session_id) REFERENCES cube_sessions (user_id, id)
 ) WITHOUT ROWID;
 CREATE INDEX solves_user_solved_at_idx ON solves (user_id, solved_at, id);
-CREATE INDEX solves_user_session_idx ON solves (user_id, session_id, solved_at, id);
+-- deleted_at lets the live-solve count per session be answered from the index alone.
+CREATE INDEX solves_user_session_idx ON solves (user_id, session_id, solved_at, id, deleted_at);
 
 CREATE TABLE processed_mutations (
     user_id TEXT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
