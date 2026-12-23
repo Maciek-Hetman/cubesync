@@ -161,6 +161,8 @@ Keeping an old version is dangerous: if it happens to equal the version on the n
 
 A server that lost its database no longer knows any refresh token and answers `401`. A client that then signs the user out must not hide or drop the records of the former account.
 
+This server numbers changes from 1,000,000,001, which the former one never reached. A stored cursor between 1 and 1,000,000,000 therefore proves that the account was lost with the former server, while a rejected session with a higher cursor belongs to an account that still exists. The web and Android apps then turn the records of the lost account into guest data, which the next sign-in uploads. If the account had already been signed out, they ask first, because on a shared device it may have been someone else's.
+
 ## Deletions
 
 Deletes are soft tombstones carrying a new version. Keep a local tombstone at least until its mutation is accepted and every returned change through the corresponding cursor is applied. A deleted session does not implicitly delete its solves. Deleting an entity that is already tombstoned is idempotent: a delete mutation whose `base_version` matches the entity's current (already-deleted) version returns `accepted` with the unchanged version rather than a conflict or error, so a delete resubmitted by another device after receiving the tombstone does not fail.

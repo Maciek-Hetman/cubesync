@@ -40,7 +40,7 @@ npx wrangler deploy --dry-run    # bundle without deploying
 - Always bind values. Never interpolate data into SQL.
 - **Timestamps are fixed-width UTC text** with microseconds, `YYYY-MM-DDTHH:MM:SS.ffffffZ`, so text order is time order. Create them with `timestampFromMillis` or `parseTimestamp`, and pass them through `formatTimestamp` for the API. Never store another format or use SQLite's `datetime()`. `change_log.payload` and `processed_mutations.outcome` hold finished API JSON, which must not be formatted again.
 - UUIDs are lowercase text (`parseUUID` normalizes; iOS sends uppercase). Token hashes are lowercase hex SHA-256.
-- `change_log` uses AUTOINCREMENT because its ids are client cursors: an id must never be reused, not even after pruning.
+- `change_log` uses AUTOINCREMENT because its ids are client cursors: an id must never be reused, not even after pruning. Ids start at 1,000,000,001, and the clients rely on it: they take a lower nonzero cursor as proof that an account was lost with the former server. Never number changes below that.
 - Every session, solve, device, mutation, and change row is scoped by the authenticated user id. There is no cross-user query path outside the admin statistics.
 - Migrations in `migrations/` run before the new code is deployed, so they must be compatible with the previous version. Never edit one that has been applied.
 
