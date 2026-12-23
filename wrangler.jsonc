@@ -1,0 +1,47 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "cubesync",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-17",
+  // Uncomment at cutover: this moves the production hostname onto the Worker.
+  // "routes": [{ "pattern": "api.cubetimer.cc", "custom_domain": true }],
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "cubesync",
+      // Replace with the id printed by `npx wrangler d1 create cubesync`.
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "ratelimits": [
+    {
+      "name": "AUTH_RATE_LIMITER",
+      "namespace_id": "43781",
+      "simple": { "limit": 10, "period": 60 }
+    }
+  ],
+  // Retention and telemetry cleanup. Off the hour to avoid the cron rush.
+  "triggers": { "crons": ["17 * * * *"] },
+  // Requests make a few sequential D1 calls, so run near the database.
+  "placement": { "mode": "smart" },
+  "observability": { "enabled": true, "traces": { "enabled": true } },
+  "upload_source_maps": true,
+  // Secrets (JWT_SECRET, RESEND_API_KEY, GOOGLE_CLIENT_SECRET) are set with
+  // `npx wrangler secret put`. Local overrides live in .dev.vars.
+  "vars": {
+    "APP_ENV": "production",
+    "PUBLIC_URL": "https://api.cubetimer.cc",
+    "CLIENT_URL": "https://cubetimer.cc",
+    "ALLOWED_ORIGINS": "https://cubetimer.cc",
+    "GOOGLE_CLIENT_IDS": "",
+    "EMAIL_FROM": "CubeTimer <noreply@mail.cubetimer.cc>",
+    "LOG_ONE_TIME_LINKS": "false",
+    "ACCESS_TOKEN_TTL": "15m",
+    "REFRESH_TOKEN_TTL": "720h",
+    "MAX_SYNC_MUTATIONS": "500",
+    "MAX_SYNC_CHANGES": "1000",
+    "MAX_SYNC_RESPONSE_BYTES": "524288",
+    "INACTIVE_DEVICE_WINDOW": "2160h"
+  }
+}

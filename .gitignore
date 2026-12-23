@@ -6,3 +6,6 @@ coverage.out
 .DS_Store
 .agents/
 
+node_modules/
+.wrangler/
+.dev.vars
