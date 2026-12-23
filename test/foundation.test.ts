@@ -113,6 +113,10 @@ describe("database helpers", () => {
     await env.DB.batch([guard(env.DB, "1 = ?", 1), rename]);
     expect(await env.DB.prepare("SELECT count(*) AS n FROM tx_guard").first("n")).toBe(0);
   });
+  it("treats a guard on a row that is gone as failed", async () => {
+    const batch = env.DB.batch([guard(env.DB, "(SELECT sync_revision FROM users WHERE id = ?) = 0", "gone")]);
+    expect(isGuardFailure(await batch.catch((reason: unknown) => reason))).toBe(true);
+  });
   it("recognizes unique violations by column", async () => {
     const { email } = await createUser();
     const error = await env.DB.prepare("INSERT INTO users (id, email, created_at, updated_at) VALUES ('x', ?, '', '')")
@@ -139,6 +143,7 @@ describe("HTTP boundary", () => {
     const { status, headers } = await api("GET", "/nope");
     expect(status).toBe(404);
     expect(headers.get("Cache-Control")).toBe("no-store");
+    expect(headers.get("Strict-Transport-Security")).toBe("max-age=31536000; includeSubDomains; preload");
     expect(headers.get("X-Content-Type-Options")).toBe("nosniff");
   });
   it("answers 405 with the allowed methods", async () => {
@@ -154,4 +159,11 @@ describe("HTTP boundary", () => {
     const denied = await api("OPTIONS", "/v1/sync", { headers: { Origin: "https://evil.example" } });
     expect(denied.headers.has("Access-Control-Allow-Origin")).toBe(false);
   });
+});
+
+it("decodes percent-encoded path parameters", async () => {
+  const { token } = await createUser();
+  const id = crypto.randomUUID();
+  expect((await api("GET", `/v1/sessions/%7B${id}%7D/solves`, { token })).status).toBe(200);
+  expect((await api("GET", "/v1/sessions/%zz/solves", { token })).body.error.code).toBe("invalid_session_id");
 });

@@ -20,10 +20,19 @@ function matchRoute(method: string, path: string): Match | string[] {
   for (const { route, pattern } of compiled) {
     const match = pattern.exec(path);
     if (!match) continue;
-    if (route.method === method) return { route, params: { ...match.groups } };
+    if (route.method === method) return { route, params: decodeParams(match.groups ?? {}) };
     allowed.push(route.method);
   }
   return allowed;
+}
+
+function decodeParams(groups: Record<string, string>): Record<string, string> {
+  try {
+    return Object.fromEntries(Object.entries(groups).map(([name, value]) => [name, decodeURIComponent(value)]));
+  } catch {
+    // A malformed escape cannot name anything; leave it for the handler to reject.
+    return { ...groups };
+  }
 }
 
 export async function handleRequest(request: Request, env: Env, execution: ExecutionContext): Promise<Response> {
@@ -39,6 +48,7 @@ export async function handleRequest(request: Request, env: Env, execution: Execu
   const url = new URL(request.url);
   const result = await dispatch({ request, url, env, config, execution, params: {} });
   const headers = result.response.headers;
+  headers.set("Strict-Transport-Security", "max-age=31536000; includeSubDomains; preload");
   headers.set("X-Content-Type-Options", "nosniff");
   headers.set("X-Frame-Options", "DENY");
   headers.set("Referrer-Policy", "no-referrer");

@@ -2,11 +2,12 @@
 // that must read, decide, and then write puts a guard first in its write batch.
 
 /**
- * A statement that aborts the enclosing batch unless `condition` holds.
+ * A statement that aborts the enclosing batch unless `condition` holds. A NULL
+ * condition, such as a comparison with a row that is gone, does not hold.
  * Detect the abort with isGuardFailure and re-read before retrying.
  */
 export function guard(db: D1Database, condition: string, ...params: unknown[]): D1PreparedStatement {
-  return db.prepare(`INSERT INTO tx_guard (ok) SELECT 0 WHERE NOT (${condition})`).bind(...params);
+  return db.prepare(`INSERT INTO tx_guard (ok) SELECT 0 WHERE (${condition}) IS NOT TRUE`).bind(...params);
 }
 
 export function isGuardFailure(error: unknown): boolean {
