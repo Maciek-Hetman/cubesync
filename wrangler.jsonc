@@ -3,8 +3,8 @@
   "name": "cubesync",
   "main": "src/index.ts",
   "compatibility_date": "2026-12-17",
-  // Uncomment to serve the production hostname. See docs/deployment.md.
-  // "routes": [{ "pattern": "api.cubetimer.cc", "custom_domain": true }],
+  // Never add api.cubetimer.cc, the former server's hostname. See docs/deployment.md.
+  "routes": [{ "pattern": "api.cubetimer.dev", "custom_domain": true }],
   "d1_databases": [
     {
       "binding": "DB",
@@ -33,11 +33,11 @@
   // `npx wrangler secret put`. Local overrides live in .dev.vars.
   "vars": {
     "APP_ENV": "production",
-    "PUBLIC_URL": "https://api.cubetimer.cc",
-    "CLIENT_URL": "https://cubetimer.cc",
-    "ALLOWED_ORIGINS": "https://cubetimer.cc",
+    "PUBLIC_URL": "https://api.cubetimer.dev",
+    "CLIENT_URL": "https://cubetimer.dev",
+    "ALLOWED_ORIGINS": "https://cubetimer.dev",
     "GOOGLE_CLIENT_IDS": "",
-    "EMAIL_FROM": "CubeTimer <noreply@mail.cubetimer.cc>",
+    "EMAIL_FROM": "CubeTimer <noreply@mail.cubetimer.dev>",
     "LOG_ONE_TIME_LINKS": "false",
     "ACCESS_TOKEN_TTL": "15m",
     "REFRESH_TOKEN_TTL": "720h",

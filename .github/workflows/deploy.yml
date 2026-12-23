@@ -42,5 +42,6 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      # The first deployment also waits for the certificate of the hostname.
       - name: Check readiness
-        run: curl -fsS --retry 5 --retry-delay 5 --retry-all-errors https://api.cubetimer.cc/health/ready
+        run: curl -fsS --retry 20 --retry-delay 15 --retry-all-errors https://api.cubetimer.dev/health/ready

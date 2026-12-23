@@ -7,12 +7,17 @@ Run all commands from a checkout of this repository after `npm ci`, with Node.js
 ## Prerequisites
 
 - **The Workers Paid plan.** It is required. The free plan allows 10 ms of CPU time per request, and hashing one password with Argon2id takes far more. If the Worker was deployed before the upgrade, deploy it again afterwards.
-- **The domain as an active zone in the same Cloudflare account.** A Worker's custom domain only works there. If `cubetimer.cc` still uses other nameservers, add it to Cloudflare first and copy the DNS records, including the SPF and DKIM records of the mail domain. If DNSSEC is enabled at the registrar, turn it off there and wait until the old DS record has expired before changing nameservers; otherwise the whole domain stops resolving.
-- **A Resend API key** for the verified sending domain.
-- **The web app, hosted again at `https://cubetimer.cc`.** The former server hosted it too, and this Worker serves only the API. Verification and password reset emails link to `CLIENT_URL/verify-email` and `CLIENT_URL/reset-password`, so nobody can finish registering by email without it. It must be that exact origin: browsers keep the solves of web users per origin.
-- **App and web releases that keep the solves of former accounts.** The new database starts empty. As soon as this server answers, it rejects the refresh tokens of the former one, and clients that do not handle this sign the user out and stop showing the solves of the old account, although they are still on the device. While `api.cubetimer.cc` is unreachable they keep everything visible. So release the clients first and give users time to update; connecting the hostname (step 6) is what triggers it. See [Another account or a reset server](sync-protocol.md#another-account-or-a-reset-server).
+- **`cubetimer.dev` as an active zone in the same Cloudflare account.** A Worker's custom domain only works there. The API is served at `https://api.cubetimer.dev`.
+- **A Resend API key**, and `mail.cubetimer.dev` verified as a sending domain in Resend. Add the DNS records it lists to the zone.
+- **The web app at `https://cubetimer.dev`**, deployed from the [CubeTimer-web](https://github.com/Maciek-Hetman/cubetimer-web/blob/main/docs/deployment.md) repository. Verification and password reset emails link to `CLIENT_URL/verify-email` and `CLIENT_URL/reset-password`, so nobody can finish registering by email without it.
 
-Until then, delete the DNS records of `cubetimer.cc`, `www`, and `api` that point to the former server. Whoever is assigned that IP address next would receive what clients and browsers send there, including tokens.
+## The former domain
+
+The former server ran at `cubetimer.cc`, and its database is lost. Released apps still call `api.cubetimer.cc`. While that hostname is unreachable they work offline and keep every solve visible, so users can update at any time. An updated app calls `api.cubetimer.dev`, which rejects its old session, and it then keeps the solves as guest data until the next sign-in uploads them. See [Another account or a reset server](sync-protocol.md#another-account-or-a-reset-server).
+
+- **Never connect `api.cubetimer.cc` to this Worker.** It would reject the sessions of apps that are not updated yet, and those sign the user out and hide the solves.
+- **Delete the DNS records of `cubetimer.cc`, `www`, and `api` that point to the former server, but keep the domain registered.** Whoever gets that IP address or the domain next would receive what clients and browsers send there, including tokens.
+- **Web users have their solves in the browser storage of `https://cubetimer.cc`**, which `https://cubetimer.dev` cannot read. To let them upload those solves, serve the web app at the old address too. Its deployment guide describes how. This Worker must then allow both origins: `"ALLOWED_ORIGINS": "https://cubetimer.dev,https://cubetimer.cc"`.
 
 ## First deployment
 
@@ -26,7 +31,7 @@ Until then, delete the DNS records of `cubetimer.cc`, `www`, and `api` that poin
 
 2. Check `vars` in `wrangler.jsonc`. `GOOGLE_CLIENT_IDS` is empty in the repository and must be filled in if Google sign-in is used. After any change to `vars`, run `npm run generate` and commit `worker-configuration.d.ts` too, or CI fails.
 
-3. Leave `routes` commented out. Create the tables and deploy:
+3. Create the tables and deploy:
 
    ```bash
    npm run db:migrate:remote
@@ -34,7 +39,7 @@ Until then, delete the DNS records of `cubetimer.cc`, `www`, and `api` that poin
    npx wrangler d1 execute DB --remote --command "SELECT seq FROM sqlite_sequence WHERE name = 'change_log'"
    ```
 
-   The last command must print 1000000000. That is how cursors of the former server are recognized. The Worker gets a `workers.dev` address.
+   The last command must print 1000000000. That is how cursors of the former server are recognized. Creating the certificate of `api.cubetimer.dev` can take a few minutes.
 
 4. Set the secrets. Each command prompts for the value. Until `JWT_SECRET` is set, every request is answered with 500. Generate its value with the first command.
 
@@ -46,28 +51,16 @@ Until then, delete the DNS records of `cubetimer.cc`, `www`, and `api` that poin
 
    A confidential Google client also needs `GOOGLE_CLIENT_SECRET`.
 
-5. Check it. The answer must be `{"status":"ready"}`.
+5. Commit `wrangler.jsonc` with the database id. The deploy workflow needs it.
+
+6. Check the result. The first command must print `{"status":"ready"}`. Then watch a real client register and synchronize. If the native apps are refused before their requests reach the Worker, look for a bot protection feature of the zone and exclude `api.cubetimer.dev` from it.
 
    ```bash
-   curl https://cubesync.<your-subdomain>.workers.dev/health/ready
-   ```
-
-6. Once the updated clients are out, connect the hostname: uncomment `routes` in `wrangler.jsonc`, then deploy from a terminal.
-
-   ```bash
-   npm run deploy
-   ```
-
-   If `api.cubetimer.cc` still has a DNS record for the former server, Wrangler asks whether to replace it. Confirm. Creating the certificate can take a few minutes. The `workers.dev` address stops working. Commit the changes to `wrangler.jsonc`.
-
-7. Check the result, and watch a real client register and synchronize. If the native apps are refused before their requests reach the Worker, look for a bot protection feature of the zone and exclude `api.cubetimer.cc` from it.
-
-   ```bash
-   curl https://api.cubetimer.cc/health/ready
+   curl https://api.cubetimer.dev/health/ready
    npx wrangler tail
    ```
 
-8. Create an admin account, if you want one: `npm run create-admin -- --remote`.
+7. Create an admin account, if you want one: `npm run create-admin -- --remote`.
 
 Afterwards, delete the repository secrets `DEPLOY_HOST`, `DEPLOY_USER`, and `DEPLOY_SSH_KEY`, which belonged to the former server.
 
