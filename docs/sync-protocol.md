@@ -1,6 +1,6 @@
 # Synchronization protocol
 
-`POST /v1/sync` combines an upload and incremental download in one PostgreSQL transaction. Clients always keep their own local database; the server is a replication target and restore source, not a requirement for timing solves.
+`POST /v1/sync` combines an upload and incremental download in one atomic database operation: either all of it is committed or nothing is. Clients always keep their own local database; the server is a replication target and restore source, not a requirement for timing solves.
 
 ## Client state
 
@@ -26,7 +26,7 @@ A session contains:
 - start and optional end timestamp;
 - archived state.
 
-Solves may have no session. A referenced session must already exist or be included in the same request. Session mutations are applied before solve mutations.
+Solves may have no session. A referenced session must already exist or be created by the same request; otherwise that solve alone is `rejected` with code `invalid_session` and the rest of the request is unaffected. Session mutations are applied before solve mutations.
 
 ## Mutations
 
@@ -57,7 +57,7 @@ Use `base_version: 0` for a new entity. For updates and deletes, use the version
 Each outcome is one of:
 
 - `accepted`: commit the returned version locally and remove the mutation from the outbox;
-- `rejected`: fix or discard invalid local data based on `code`;
+- `rejected`: the mutation was not applied; act on `code`. `not_found` for an entity that exists locally means that this server never had it: create it again with `base_version: 0`. For other codes, fix or discard the invalid data;
 - `conflict`: the mutation was not applied; `current` contains the server record and version.
 
 The server never silently resolves a conflict using a device clock. A client can keep the server record, keep its local edit by creating a new mutation against the returned version, or ask the user.
@@ -86,9 +86,17 @@ When `has_more` is true, immediately call sync again with `next_cursor`. An empt
 The backend limits sync response payloads by size (default 512KB). A page may return fewer changes than requested if it hits the byte budget, but it will set `has_more` to true.
 
 ### Cursor Expiry
-The server prunes old change rows that all devices have acknowledged, or that are older than the retention window (e.g., 90 days). 
-If a client requests a `cursor` that is older than the oldest retained change, the server returns an HTTP 409 Conflict with code `cursor_expired`.
-The client must discard its local cursor and sync state, and perform a full bootstrap using the snapshot endpoint.
+The server prunes change rows that every active device has acknowledged. A device that has not been seen for the retention window (90 days by default) no longer counts as active.
+
+The server returns HTTP 409 with code `cursor_expired`, and applies nothing, when
+
+- changes after the `cursor` may have been pruned, which includes cursor `0` of a new device; or
+- the server never issued the cursor to this account, because it comes from another server or from before a database restore.
+
+The client must then bootstrap with the snapshot endpoint and continue from the snapshot's cursor:
+
+- Merge the snapshot into the local data. A record is deleted only when the server returns it with `deleted_at`. The server keeps every tombstone, so **a local record that is missing from a complete snapshot was never on this server. Never delete it**; upload it with `base_version: 0`.
+- Keep the outbox. Its mutations are sent again after the bootstrap.
 
 ## Protocol v2 Negotiation
 
@@ -100,7 +108,9 @@ In v2, deletion changes and conflict payloads are minimized:
 ## Snapshot / Bootstrap Sync
 
 `POST /v1/snapshot` is used for initial sync on a new device or when recovering from `cursor_expired`.
-It returns the latest state of all entities, bypassing the change log history.
+
+A new device can start here, or with `POST /v1/sync` and cursor `0`, which returns the whole history as changes or `cursor_expired` if part of it has been pruned.
+The snapshot returns the latest state of all entities, bypassing the change log history.
 
 Request:
 ```json
@@ -139,6 +149,19 @@ Pass `?limit=50` and `?cursor=...` to paginate. The `next_cursor` and `has_more`
 6. Back off with jitter after network errors or HTTP `429`/`5xx`.
 
 After first sign-in, enqueue all existing local sessions before their solves with `base_version: 0`. If the same UUID already exists remotely, the server returns a conflict instead of overwriting it.
+
+## Another account or a reset server
+
+Versions and cursors are only meaningful for one account on one server. Everything stored under another user id, including the id the same person had on a server that has since lost its database, has to be uploaded as new:
+
+1. Move the local records to the new user id, and set their versions and the cursor to `0`.
+2. Replace the queued mutations with one `base_version: 0` upsert per live session, then per live solve.
+
+Keeping an old version is dangerous: if it happens to equal the version on the new server, a stale edit is accepted and overwrites newer data.
+
+A server that lost its database no longer knows any refresh token and answers `401`. A client that then signs the user out must not hide or drop the records of the former account.
+
+This server numbers changes from 1,000,000,001, which the former one never reached. A stored cursor between 1 and 1,000,000,000 therefore proves that the account was lost with the former server, while a rejected session with a higher cursor belongs to an account that still exists. The web and Android apps then turn the records of the lost account into guest data, which the next sign-in uploads. If the account had already been signed out, they ask first, because on a shared device it may have been someone else's.
 
 ## Deletions
 

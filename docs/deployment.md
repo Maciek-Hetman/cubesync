@@ -1,464 +1,146 @@
-# Production VPS Deployment Runbook
+# Deployment
 
-This guide is an end-to-end production deployment runbook for self-hosting **CubeSync** on a single Linux Virtual Private Server (VPS). 
+CubeSync runs as one Cloudflare Worker (`cubesync`) with one D1 database. This guide covers setting that up and operating it afterwards.
 
-The entire production stack—PostgreSQL 18, the CubeSync Go API daemon, database migration engine, and Caddy reverse proxy (with automated TLS termination)—runs in isolated containers managed by **Docker Compose**.
+Run all commands from a checkout of this repository after `npm ci`, with Node.js 22.18 or newer. `npx wrangler login` signs you in.
 
-```
-                              +-------------------------------------------------+
-                              |                 Linux VPS (Host)                |
-                              |                                                 |
-[ Internet Clients ] -------->| :80, :443, :443/udp (Public Ingress)            |
-(Android / iOS / Web)  HTTPS  |                      |                          |
-                              |  [ Docker Bridge Network ]                      |
-                              |  +-------------------------------------------+  |
-                              |  | caddy:2-alpine (Auto Let's Encrypt / TLS) |  |
-                              |  |  WEB_DOMAIN → /srv/web (static SPA)       |  |
-                              |  |  DOMAIN → reverse_proxy api:43781         |  |
-                              |  +-------------------------------------------+  |
-                              |                      |                          |
-                              |                      v HTTP (Internal Bridge)   |
-                              |  +-------------------------------------------+  |
-                              |  | api:43781 (CubeSync Go Daemon)            |  |
-                              |  +-------------------------------------------+  |
-                              |                      |                          |
-                              |                      v :5432 (Internal Bridge)  |
-                              |  +-------------------------------------------+  |
-                              |  | postgres:18-alpine (Persistent Volume)    |  |
-                              |  +-------------------------------------------+  |
-                              +-------------------------------------------------+
-```
+## Prerequisites
 
----
+- **The Workers Paid plan.** It is required. The free plan allows 10 ms of CPU time per request, and hashing one password with Argon2id takes far more. It also sends email only to addresses verified in the account. If the Worker was deployed before the upgrade, deploy it again afterwards.
+- **`cubetimer.dev` as an active zone in the same Cloudflare account.** A Worker's custom domain only works there. The API is served at `https://api.cubetimer.dev`.
+- **`mail.cubetimer.dev` onboarded to Cloudflare Email Sending**, which adds the DNS records to the zone itself:
 
-## Hardware Requirements & Sizing
+  ```bash
+  npx wrangler email sending enable mail.cubetimer.dev
+  ```
 
-For a small to medium self-hosted instance (up to several thousand active users):
+  Then turn off **Enable email preview** in the domain's settings (Compute > Email Service > Email Sending). It is on by default and keeps the sent messages, with their verification and password reset links, readable in the dashboard for about a week.
+- **The web app at `https://cubetimer.dev`**, deployed from the [CubeTimer-web](https://github.com/Maciek-Hetman/cubetimer-web/blob/main/docs/deployment.md) repository. Verification and password reset emails link to `CLIENT_URL/verify-email` and `CLIENT_URL/reset-password`, so nobody can finish registering by email without it.
 
-- **CPU**: 1 vCPU (x86_64 or ARM64)
-- **RAM**: 1 GB minimum (2 GB recommended for comfortable PostgreSQL buffer caching)
-- **Disk**: 15–25 GB SSD/NVMe (PostgreSQL WAL, solve history, and local backup snapshots)
-- **OS**: Modern Linux distribution with Docker Engine & Compose v2 installed (Ubuntu 22.04/24.04 LTS, Debian 12, Rocky Linux 9, or AlmaLinux 9)
+## The former domain
 
----
+The former server ran at `cubetimer.cc`, and its database is lost. Released apps still call `api.cubetimer.cc`. While that hostname is unreachable they work offline and keep every solve visible, so users can update at any time. An updated app calls `api.cubetimer.dev`, which rejects its old session, and it then keeps the solves as guest data until the next sign-in uploads them. See [Another account or a reset server](sync-protocol.md#another-account-or-a-reset-server).
 
-## Step 1: DNS and Host Firewall Hardening
+- **Never connect `api.cubetimer.cc` to this Worker.** It would reject the sessions of apps that are not updated yet, and those sign the user out and hide the solves.
+- **Delete the DNS records of `cubetimer.cc`, `www`, and `api` that point to the former server, but keep the domain registered.** Whoever gets that IP address or the domain next would receive what clients and browsers send there, including tokens.
+- **Web users have their solves in the browser storage of `https://cubetimer.cc`**, which `https://cubetimer.dev` cannot read. To let them upload those solves, serve the web app at the old address too. Its deployment guide describes how. This Worker must then allow both origins: `"ALLOWED_ORIGINS": "https://cubetimer.dev,https://cubetimer.cc"`.
 
-### 1.1 DNS Records
-Create `A` (and optional `AAAA`) records for the web apex and API subdomain:
+## First deployment
 
-```text
-cubetimer.cc.       IN  A     203.0.113.10
-www.cubetimer.cc.   IN  A     203.0.113.10
-api.cubetimer.cc.   IN  A     203.0.113.10
-cubetimer.cc.       IN  AAAA  2001:db8::10
-www.cubetimer.cc.   IN  AAAA  2001:db8::10
-api.cubetimer.cc.   IN  AAAA  2001:db8::10
-```
+1. The database `cubesync` exists in Western Europe, and `wrangler.jsonc` has its id. To deploy to another account, create one there and replace the id. `--jurisdiction eu` instead of `--location` guarantees that the data stays in the EU; neither can be changed later.
 
-> [!IMPORTANT]
-> Secure mobile clients require a publicly trusted HTTPS certificate. Self-signed certificates or plain HTTP endpoints will be rejected by platform security policies.
-
-### 1.2 Firewall Configuration (UFW)
-Configure the Uncomplicated Firewall (UFW) to allow only necessary ingress traffic while strictly protecting internal container ports:
-
-```bash
-# Set default policies
-sudo ufw default deny incoming
-sudo ufw default allow outgoing
-
-# Allow SSH (adjust port if running a custom SSH port)
-sudo ufw allow 22/tcp comment "SSH"
-
-# Allow HTTP and HTTPS (TCP and UDP for HTTP/3) for the Caddy container
-sudo ufw allow 80/tcp comment "Caddy HTTP ACME Challenge"
-sudo ufw allow 443/tcp comment "Caddy HTTPS"
-sudo ufw allow 443/udp comment "Caddy HTTP/3 (QUIC)"
-
-# Enable firewall
-sudo ufw enable
-sudo ufw status verbose
-```
-
-Verify that port `5432` (PostgreSQL) and port `43781` (CubeSync API) are **never** opened in the public firewall.
-
----
-
-## Step 2: Host Directory and Environment Setup
-
-### 2.1 Directory Layout
-Create a dedicated deployment directory for CubeSync (and optionally the CubeTimer web static root):
-
-```bash
-sudo mkdir -p /opt/cubetimer/deploy /var/www/cubetimer
-sudo chown -R "$USER":"$USER" /opt/cubetimer /var/www/cubetimer
-cd /opt/cubetimer
-```
-
-### 2.2 Download Deployment Files
-Download `compose.yaml` and `deploy/Caddyfile`:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/Maciek-Hetman/cubesync/main/compose.yaml -o compose.yaml
-mkdir -p deploy
-curl -fsSL https://raw.githubusercontent.com/Maciek-Hetman/cubesync/main/deploy/Caddyfile -o deploy/Caddyfile
-```
-
-The bundled Caddyfile serves:
-
-- `{$WEB_DOMAIN}` — CubeTimer-web static files from `/srv/web` (host `${WEB_ROOT:-/var/www/cubetimer}`)
-- `www.{$WEB_DOMAIN}` — permanent redirect to the apex
-- `{$DOMAIN}` — reverse proxy to the CubeSync API
-
-### 2.3 Configure Production Environment (`.env`)
-Create `/opt/cubetimer/.env` with production-grade settings:
-
-```bash
-cat << 'EOF' > /opt/cubetimer/.env
-# --- Application Environment ---
-APP_ENV=production
-CUBESYNC_IMAGE=ghcr.io/maciek-hetman/cubesync:0.3.0
-
-# --- Domain & Reverse Proxy ---
-# API hostname (Caddy site + PUBLIC_URL)
-DOMAIN=api.cubetimer.cc
-WEB_DOMAIN=cubetimer.cc
-WEB_ROOT=/var/www/cubetimer
-PUBLIC_URL=https://api.cubetimer.cc
-# Web app origin used in verification/reset emails
-CLIENT_URL=https://cubetimer.cc
-ALLOWED_ORIGINS=https://cubetimer.cc
-
-# --- Internal Networking ---
-API_BIND=127.0.0.1
-API_PORT=43781
-
-# --- Database & Secrets ---
-# Replace with a strong random string (e.g. openssl rand -hex 24)
-POSTGRES_PASSWORD=replace-with-strong-db-password-min-24-chars
-
-# Must be >= 32 bytes in production (generate with: openssl rand -base64 48)
-JWT_SECRET=replace-with-openssl-rand-base64-48-output
-
-# --- Token Lifetimes ---
-ACCESS_TOKEN_TTL=15m
-REFRESH_TOKEN_TTL=720h
-
-# --- SMTP Email Configuration (e.g. Resend on mail.cubetimer.cc) ---
-SMTP_HOST=smtp.resend.com
-SMTP_PORT=587
-SMTP_USERNAME=resend
-SMTP_PASSWORD=your-smtp-password
-SMTP_FROM=CubeTimer <noreply@mail.cubetimer.cc>
-SMTP_STARTTLS=true
-# MANDATORY: Must be false in production to prevent secret leakage in logs
-LOG_ONE_TIME_LINKS=false
-
-# --- Rate Limiting & Reverse Proxy Security ---
-# Comma-separated list of CIDR blocks or bare IPs trusted as reverse proxies.
-# Only peers in these prefixes may have their X-Forwarded-For extracted for rate limiting.
-# Set to Caddy's container IP (172.30.0.10/32 in Docker Compose) to extract real client IPs.
-TRUSTED_PROXIES=172.30.0.10/32
-
-# --- OAuth Providers (Optional) ---
-GOOGLE_CLIENT_IDS=
-GOOGLE_CLIENT_SECRET=
-
-# --- Performance & Retention ---
-MAX_SYNC_MUTATIONS=500
-MAX_SYNC_CHANGES=1000
-INACTIVE_DEVICE_WINDOW=2160h
-RETENTION_RUN_INTERVAL=1h
-EOF
-```
-
-### 2.4 Secure File Permissions
-Restrict read and write access on `.env` to the operating system deployment user:
-
-```bash
-chmod 600 /opt/cubetimer/.env
-```
-
----
-
-## Step 3: First Boot & Service Verification
-
-### 3.1 Pull Container Images
-Authenticate with GitHub Container Registry (if using private package builds) and pull the pinned images:
-
-```bash
-cd /opt/cubetimer
-docker compose pull
-docker compose up -d --no-build
-```
-
-### 3.2 Launch the Complete Stack
-If you only ran `pull` above, start PostgreSQL, the migration runner, the API daemon, and Caddy. Prefer `--no-build` on the VPS when using a published GHCR image (no local Dockerfile required):
-
-```bash
-docker compose up -d --no-build
-```
-
-### 3.3 Verify Container Status & Migration Logs
-Check that all containers are running and that the one-shot `migrate` container completed successfully:
-
-```bash
-docker compose ps
-docker compose logs migrate
-```
-
-Expected output for `migrate`:
-```text
-cubesync-migrate-1  | {"time":"...","level":"INFO","msg":"migration_complete"}
-```
-
-### 3.4 Verify Public HTTPS Availability
-Caddy automatically contacts Let's Encrypt / ZeroSSL, solves the ACME HTTP-01/TLS-ALPN-01 challenge, acquires a certificate, and begins serving HTTPS.
-
-Test the public health endpoint:
-
-```bash
-curl -i https://api.cubetimer.cc/health/ready
-```
-
-Expected HTTP status: `HTTP/2 200` with body:
-```json
-{"status":"ready"}
-```
-
-> [!NOTE]
-> **Rate Limiting & Trusted Reverse Proxying**:
-> In `deploy/Caddyfile`, Caddy forwards real client IP via `X-Forwarded-For` and `X-Real-IP` headers to `reverse_proxy api:43781`. The Go backend's rate limiter accepts the `TRUSTED_PROXIES` environment variable (set to `172.30.0.10/32` for the Caddy container). Only requests from trusted proxy IPs will have their `X-Forwarded-For` headers inspected; untrusted peers' forwarding headers are ignored, preventing IP spoofing and ensuring accurate per-IP authentication rate limits (10 req/min with burst of 5).
-
----
-
-## Step 4: Initial Admin Account Bootstrapping
-
-CubeSync separates administrative telemetry (`/v1/admin/stats/*`) from regular users. Admin privileges cannot be granted through the public API or environment variables.
-
-To provision the initial verified administrator, execute the interactive `create-admin` CLI inside the running API container:
-
-```bash
-docker compose exec -it api /usr/local/bin/cubing-sync create-admin
-```
-
-Follow the interactive prompts:
-```text
-Enter admin email: admin@example.com
-Enter admin password: [hidden]
-Confirm admin password: [hidden]
-Admin account created successfully: admin@example.com
-```
-
-The newly created admin can immediately authenticate via `POST /v1/auth/login`.
-
----
-
-## Step 5: Automated Backups & Disaster Recovery
-
-### 5.1 Automated Backup Script
-Create an automated backup script at `/opt/cubetimer/backup.sh`:
-
-```bash
-cat << 'EOF' > /opt/cubetimer/backup.sh
-#!/usr/bin/env bash
-set -euo pipefail
-
-BACKUP_DIR="/var/backups/cubesync"
-COMPOSE_DIR="/opt/cubetimer"
-TIMESTAMP="$(date -u +%Y%m%dT%H%M%SZ)"
-BACKUP_FILE="${BACKUP_DIR}/cubesync-${TIMESTAMP}.dump"
-RETENTION_DAYS=14
-
-mkdir -p "${BACKUP_DIR}"
-
-# Execute custom-format pg_dump inside the postgres container
-docker compose --project-directory "${COMPOSE_DIR}" exec -T postgres \
-  pg_dump -U cubetimer -d cubetimer --format=custom --compress=9 \
-  > "${BACKUP_FILE}"
-
-chmod 600 "${BACKUP_FILE}"
-
-# Prune local backups older than RETENTION_DAYS
-find "${BACKUP_DIR}" -type f -name "cubesync-*.dump" -mtime +"${RETENTION_DAYS}" -delete
-
-echo "[$(date -u)] Backup completed successfully: ${BACKUP_FILE}"
-EOF
-
-chmod 700 /opt/cubetimer/backup.sh
-```
-
-### 5.2 Configure Automated Systemd Timer
-Set up a daily systemd service and timer to execute the backup at 03:00 UTC:
-
-1. Create `/etc/systemd/system/cubesync-backup.service`:
-```ini
-[Unit]
-Description=CubeSync PostgreSQL Automated Backup
-After=docker.service
-
-[Service]
-Type=oneshot
-ExecStart=/opt/cubetimer/backup.sh
-StandardOutput=journal
-StandardError=journal
-```
-
-2. Create `/etc/systemd/system/cubesync-backup.timer`:
-```ini
-[Unit]
-Description=Run CubeSync backup daily at 03:00 UTC
-
-[Timer]
-OnCalendar=*-*-* 03:00:00 UTC
-Persistent=true
-
-[Install]
-WantedBy=timers.target
-```
-
-3. Enable and start the timer:
-```bash
-sudo systemctl daemon-reload
-sudo systemctl enable --now cubesync-backup.timer
-sudo systemctl list-timers cubesync-backup.timer
-```
-
-### 5.3 Offsite Backup Replication (Recommended)
-Sync `/var/backups/cubesync` offsite using `rclone`, AWS S3, or `rsync` over SSH:
-
-```bash
-# Example using rclone to sync to S3 or B2:
-# rclone sync /var/backups/cubesync remote:cubesync-backups
-```
-
-### 5.4 Backup Restoration & Disaster Recovery Drill
-
-Test backup restoration non-destructively into a temporary database:
-
-```bash
-cd /opt/cubetimer
-
-# 1. Create a temporary database
-docker compose exec -T postgres createdb -U cubetimer cubetimer_test_restore
-
-# 2. Restore the dump file
-docker compose exec -T postgres \
-  pg_restore -U cubetimer -d cubetimer_test_restore --clean --if-exists \
-  < /var/backups/cubesync/cubesync-<TIMESTAMP>.dump
-
-# 3. Verify data integrity in the temporary database
-docker compose exec -T postgres psql -U cubetimer -d cubetimer_test_restore -c "SELECT count(*) FROM users;"
-
-# 4. Clean up temporary database
-docker compose exec -T postgres dropdb -U cubetimer cubetimer_test_restore
-```
-
-In a total server loss disaster scenario:
-1. Provision a new VPS following Steps 1–2.
-2. Place the latest `.dump` file on the server.
-3. Start only PostgreSQL: `docker compose up -d postgres`.
-4. Restore data into the primary database:
    ```bash
-   docker compose exec -T postgres pg_restore -U cubetimer -d cubetimer --clean --if-exists < latest.dump
-   ```
-5. Start the full stack: `docker compose up -d`.
-
----
-
-## Step 6: Upgrades, Rollbacks & Maintenance
-
-### 6.1 Standard Application Upgrade
-To upgrade to a new version of CubeSync:
-
-1. Create an on-demand database backup:
-   ```bash
-   /opt/cubetimer/backup.sh
-   ```
-2. Update the image tag in `/opt/cubetimer/.env`:
-   ```bash
-   CUBESYNC_IMAGE=ghcr.io/maciek-hetman/cubesync:0.2.0
-   ```
-3. Pull new images and apply the update:
-   ```bash
-   cd /opt/cubetimer
-   docker compose pull
-   docker compose up -d --no-build
-   ```
-4. Verify migration completion and service health:
-   ```bash
-   docker compose logs --since=5m migrate api caddy
-   curl -f https://api.cubetimer.cc/health/ready
+   npx wrangler d1 create cubesync --location weur
    ```
 
-### 6.2 Secret Rotation Runbooks
+2. Check `vars` in `wrangler.jsonc`. `GOOGLE_CLIENT_IDS` is empty in the repository and must be filled in if Google sign-in is used. After any change to `vars`, run `npm run generate` and commit `worker-configuration.d.ts` too, or CI fails.
 
-#### Rotating `JWT_SECRET`
-Changing `JWT_SECRET` immediately invalidates all existing short-lived access tokens (15-minute TTL). Because CubeSync stores refresh tokens as cryptographically hashed records in PostgreSQL, clients will automatically exchange their existing refresh tokens on the next request and receive a new access token signed with the new secret—**without logging users out**.
+3. Create the tables and deploy:
 
-1. Generate a new secret: `openssl rand -base64 48`.
-2. Update `JWT_SECRET` in `/opt/cubetimer/.env`.
-3. Restart the API: `docker compose up -d api`.
-
-#### Rotating `POSTGRES_PASSWORD`
-1. Update password in PostgreSQL:
    ```bash
-   docker compose exec -T postgres psql -U cubetimer -d cubetimer -c "ALTER USER cubetimer WITH PASSWORD 'new-strong-password';"
-   ```
-2. Update `POSTGRES_PASSWORD` in `/opt/cubetimer/.env`.
-3. Recreate the containers:
-   ```bash
-   docker compose up -d
+   npm run db:migrate:remote
+   npm run deploy
+   npx wrangler d1 execute DB --remote --command "SELECT seq FROM sqlite_sequence WHERE name = 'change_log'"
    ```
 
-### 6.3 Docker Log Rotation
-Prevent Docker container JSON logs from consuming VPS disk space by configuring log rotation in `/etc/docker/daemon.json`:
+   The last command must print 1000000000. That is how cursors of the former server are recognized. Creating the certificate of `api.cubetimer.dev` can take a few minutes.
 
-```json
-{
-  "log-driver": "json-file",
-  "log-opts": {
-    "max-size": "50m",
-    "max-file": "3"
-  }
-}
-```
+4. Set the secrets. Each command prompts for the value. Until `JWT_SECRET` is set, every request is answered with 500. Generate its value with the first command.
 
-Reload Docker daemon to apply:
-```bash
-sudo systemctl reload docker
-```
+   ```bash
+   openssl rand -base64 48
+   npx wrangler secret put JWT_SECRET
+   ```
 
----
+   A confidential Google client also needs `GOOGLE_CLIENT_SECRET`.
 
-## Step 7: Troubleshooting & Diagnostic Runbook
+5. Check the result. The first command must print `{"status":"ready"}`. Then watch a real client register and synchronize. If the native apps are refused before their requests reach the Worker, look for a bot protection feature of the zone and exclude `api.cubetimer.dev` from it.
 
-### Common Issues and Resolutions
+   ```bash
+   curl https://api.cubetimer.dev/health/ready
+   npx wrangler tail
+   ```
 
-| Symptom | Probable Cause | Resolution |
-| :--- | :--- | :--- |
-| `migrate` container fails on startup | Database connection failure or invalid credentials | Check `docker compose logs postgres` and verify `POSTGRES_PASSWORD` in `.env`. |
-| `api` container in `unhealthy` state | Database migrations have not finished or DB is unreachable | Inspect `docker compose logs migrate` to check for migration lock or syntax errors. |
-| `caddy` fails to obtain SSL certificate | Port 80/443 blocked by firewall or DNS not pointing to VPS | Ensure DNS `A` record matches VPS IP and run `sudo ufw status` to confirm ports 80/443 are open. Check `docker compose logs caddy`. |
-| `429 Too Many Requests` on auth endpoints | In-process rate limiter triggered (burst limit exceeded) | Verify client isn't in a rapid retry loop. Check that `deploy/Caddyfile` includes `X-Forwarded-For`. |
-| `502 Bad Gateway` from Caddy | CubeSync API is not running or still initializing | Check `docker compose ps` and `docker compose logs api`. |
-| Verification emails fail to send | Incorrect SMTP host, port, credentials, or STARTTLS mismatch | Test SMTP credentials independently and inspect API error logs with `docker compose logs api`. |
+6. Create an admin account, if you want one: `npm run create-admin -- --remote`.
 
-### Diagnostic Commands
+Afterwards, delete the repository secrets `DEPLOY_HOST`, `DEPLOY_USER`, and `DEPLOY_SSH_KEY`, which belonged to the former server.
+
+## Releases
+
+Pushing a `v*` tag runs the checks, applies new migrations, and deploys. The workflow needs two repository secrets:
+
+- `CLOUDFLARE_ACCOUNT_ID`
+- `CLOUDFLARE_API_TOKEN`: create it from the "Edit Cloudflare Workers" template, add *Account > D1 > Edit*, and restrict it to this account and zone.
+
+Migrations run while the previous version is still serving, so each one must be compatible with the code before it. Add columns or tables first and remove old ones in a later release.
+
+To undo a release:
 
 ```bash
-# Check status and health across all containers (caddy, api, postgres)
-docker compose ps
-
-# Follow live structured logs
-docker compose logs -f --tail=100 api caddy
-
-# Check database connection pool status
-docker compose exec postgres psql -U cubetimer -d cubetimer -c "SELECT count(*), state FROM pg_stat_activity GROUP BY state;"
-
-# Check disk space utilization
-df -h
-docker system df
+npx wrangler rollback
 ```
 
+This restores the previous code together with its variables and secrets, but not the database.
 
+## Backups
+
+D1 records every change (Time Travel). On the paid plan the database can be restored to any minute of the last 30 days:
+
+```bash
+npx wrangler d1 time-travel info DB --timestamp=2026-12-01T12:00:00Z
+npx wrangler d1 time-travel restore DB --timestamp=2026-12-01T12:00:00Z
+```
+
+A restore overwrites the database in place, and it prints a bookmark that undoes it. Changes made after the chosen time then exist only on the devices that hold them.
+
+The numbering of changes goes back as well, but clients have already seen the later numbers and would skip new changes that reuse them. So:
+
+1. Keep clients out. Every request is answered with 500 while the secret is missing.
+
+   ```bash
+   npx wrangler secret delete JWT_SECRET
+   ```
+
+2. Note the current number:
+
+   ```bash
+   npx wrangler d1 execute DB --remote --command "SELECT seq FROM sqlite_sequence WHERE name = 'change_log'"
+   ```
+
+3. Restore as shown above, then apply the migrations that are newer than the restored data:
+
+   ```bash
+   npm run db:migrate:remote
+   ```
+
+4. Put the noted number back:
+
+   ```bash
+   npx wrangler d1 execute DB --remote --command "UPDATE sqlite_sequence SET seq = <noted number> WHERE name = 'change_log'"
+   ```
+
+5. Let clients in again with `npx wrangler secret put JWT_SECRET`. A new value is fine.
+
+Time Travel does not help if the database or the account is lost, so also keep exports elsewhere. An export blocks other requests while it runs and contains password hashes:
+
+```bash
+umask 077
+mkdir -p ~/backups
+npx wrangler d1 export DB --remote --output ~/backups/cubesync-$(date -u +%F).sql
+```
+
+An export contains the schema, so load it into a new, empty database without applying migrations first.
+
+## Operations
+
+- **Logs:** `npx wrangler tail`, or the Worker's Observability page in the dashboard. Log entries are JSON with a `message` such as `http_request`, `request_failed`, or `verification_email_failed`.
+- **Maintenance:** a cron trigger runs hourly and prunes acknowledged changes, expired tokens, and old telemetry. A failed run is marked as failed on the Worker's cron events page.
+- **Rate limit:** the unauthenticated auth endpoints allow about 10 requests per minute and client address (IPv6: per /64 network), changing a password and linking Google about 10 per minute and user. The limit is approximate and counted separately in each Cloudflare location.
+- **Rotating `JWT_SECRET`:** `npx wrangler secret put JWT_SECRET`. Nobody is signed out; clients get new access tokens with their refresh tokens.
+
+| Symptom | Cause |
+| --- | --- |
+| every request returns 500 | invalid configuration; `configuration_error` in the logs lists every problem |
+| `/health/ready` returns 503 | the database is unreachable or migrations have not been applied |
+| sign-in fails and the logs show an exceeded CPU limit | the account is on the free plan, or the Worker was not deployed again after upgrading |
+| 503 `email_delivery_failed` at registration | Cloudflare refused the message; `verification_email_failed` in the logs has the [error code](https://developers.cloudflare.com/email-service/api/send-emails/workers-api/#error-codes). `E_SENDER_DOMAIN_NOT_AVAILABLE`: the domain of `EMAIL_FROM` is not onboarded. `E_RECIPIENT_PLAN_RESTRICTED`: the account is on the free plan. `E_DAILY_LIMIT_EXCEEDED`: new accounts start with a low daily quota, and a higher one can be requested |

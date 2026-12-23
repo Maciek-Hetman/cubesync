@@ -1,0 +1,9 @@
+# Local development overrides for wrangler.jsonc. Copy to .dev.vars (gitignored).
+APP_ENV=development
+PUBLIC_URL=http://127.0.0.1:8787
+CLIENT_URL=cubetimer://auth
+ALLOWED_ORIGINS=http://127.0.0.1:43210
+JWT_SECRET=development-only-secret-change-me
+GOOGLE_CLIENT_SECRET=
+# Logs one-time links instead of sending email. Refused in production: they contain secrets.
+LOG_ONE_TIME_LINKS=true

@@ -1,3 +1,5 @@
+> This report describes the former Go and PostgreSQL implementation, not the current Cloudflare Workers code.
+
 # CubeSync Go Backend Comprehensive Audit & Remediation Report
 
 **Target System**: CubeSync Backend Service (`github.com/Maciek-Hetman/cubing-sync-backend`)  

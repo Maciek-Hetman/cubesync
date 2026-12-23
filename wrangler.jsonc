@@ -1,0 +1,49 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "cubesync",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-17",
+  // Never add api.cubetimer.cc, the former server's hostname. See docs/deployment.md.
+  "routes": [{ "pattern": "api.cubetimer.dev", "custom_domain": true }],
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "cubesync",
+      "database_id": "fcc75f14-849a-43d7-b4e3-dc3895d0af7a",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "send_email": [{ "name": "EMAIL" }],
+  "ratelimits": [
+    {
+      "name": "AUTH_RATE_LIMITER",
+      "namespace_id": "43781",
+      "simple": { "limit": 10, "period": 60 }
+    }
+  ],
+  // Retention and telemetry cleanup. Off the hour to avoid the cron rush.
+  "triggers": { "crons": ["17 * * * *"] },
+  // Requests make a few sequential D1 calls, so run near the database.
+  "placement": { "mode": "smart" },
+  "observability": { "enabled": true, "traces": { "enabled": true } },
+  "upload_source_maps": true,
+  // Previews of old versions would keep using the production database and secrets.
+  "preview_urls": false,
+  // Secrets (JWT_SECRET, GOOGLE_CLIENT_SECRET) are set with
+  // `npx wrangler secret put`. Local overrides live in .dev.vars.
+  "vars": {
+    "APP_ENV": "production",
+    "PUBLIC_URL": "https://api.cubetimer.dev",
+    "CLIENT_URL": "https://cubetimer.dev",
+    "ALLOWED_ORIGINS": "https://cubetimer.dev",
+    "GOOGLE_CLIENT_IDS": "",
+    "EMAIL_FROM": "noreply@mail.cubetimer.dev",
+    "LOG_ONE_TIME_LINKS": "false",
+    "ACCESS_TOKEN_TTL": "15m",
+    "REFRESH_TOKEN_TTL": "720h",
+    "MAX_SYNC_MUTATIONS": "500",
+    "MAX_SYNC_CHANGES": "1000",
+    "MAX_SYNC_RESPONSE_BYTES": "524288",
+    "INACTIVE_DEVICE_WINDOW": "2160h"
+  }
+}

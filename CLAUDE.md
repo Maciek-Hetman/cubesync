@@ -4,56 +4,85 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project
 
-CubeSync is a self-hosted Go synchronization API for CubeTimer. It lets logged-in users keep solves and sessions consistent across Android, iOS, macOS, and web clients, with every client remaining fully usable offline. The server is a replication target and restore source — never a requirement for timing solves.
+CubeSync is the synchronization API of CubeTimer. It lets logged-in users keep solves and sessions consistent across Android, iOS, macOS, and web clients, with every client remaining fully usable offline. The server is a replication target and restore source, never a requirement for timing solves.
 
-Module: `github.com/Maciek-Hetman/cubing-sync-backend`. Stack: Go + Chi, PostgreSQL via pgx/pgxpool, sqlc for typed queries, Goose for migrations, OpenAPI 3.1 with `oapi-codegen`-generated Go types. No Redis, no separate identity server — production only needs the API container and PostgreSQL.
+Stack: one Cloudflare Worker in TypeScript without a web framework, D1 (SQLite), Cloudflare Email Service for email. Runtime dependencies are only `jose` (JWT, JWKS) and `argon2id` (WASM). Node is used for tooling only; `src/` runs in workerd.
 
 ## Commands
 
 ```bash
-# Local dev (requires Go toolchain + PostgreSQL; .env populated from .env.example)
-go run ./cmd/api migrate     # apply Goose migrations
-go run ./cmd/api serve       # run the HTTP server
-go run ./cmd/api create-admin  # interactive TTY prompt to provision an admin account
+npm ci
+cp .dev.vars.example .dev.vars   # local settings; emailed links are logged instead of sent
+npm run db:migrate:local
+npm run dev                      # http://127.0.0.1:8787
 
-make build      # go build -o bin/api ./cmd/api
-make run        # go run ./cmd/api serve
-make test       # go test ./...
-make test-integration  # go test -tags=integration ./...  (needs TEST_DATABASE_URL)
-make lint       # gofmt -l . (must be empty) + go vet ./...
-make generate   # regenerate sqlc DB code + OpenAPI Go types (see below)
-make migrate-up
-make compose-up / compose-down
+npm test                         # all tests; one: npx vitest run test/sync.test.ts -t "name"
+npm run typecheck
+npm run generate                 # after editing wrangler.jsonc, .dev.vars.example or api/openapi.yaml
+npm run create-admin -- --local  # interactive; --remote for production
+npx wrangler deploy --dry-run    # bundle without deploying
 ```
 
-Run a single test: `go test ./internal/sync/... -run TestName -v` (add `-tags=integration` for tests under `internal/integration`, which need `TEST_DATABASE_URL` and are skipped otherwise). CI also runs everything with `-race`.
-
-`make generate` runs two generators and both outputs are committed and checked in CI (`make generate && git diff --exit-code`):
-- sqlc (`sqlc.yaml`): `db/queries/*.sql` → `internal/store/db/` (package `db`)
-- oapi-codegen (`api/oapi-codegen.yaml`): `api/openapi.yaml` → `internal/apicontract/types.gen.go`
-
-After editing anything under `db/queries/` or `db/migrations/`, or `api/openapi.yaml`, run `make generate` and commit the regenerated files.
-
-Docker: `docker compose up --build` (see `compose.yaml`); the release image is built from `Dockerfile` (distroless, non-root) and published to GHCR on `v*` tags.
+`npm run generate` writes `worker-configuration.d.ts` (the `Env` type) and `src/openapi.gen.ts`. Both are committed, and CI fails when they are stale. `scripts/` runs in plain Node (>= 22.18, which strips types) and is not covered by `tsconfig.json`.
 
 ## Architecture
 
-**Layout**: `cmd/api` (CLI entrypoints: `serve`, `migrate`, `create-admin`, `healthcheck`) → `internal/httpapi` (Chi router, middleware, HTTP handlers/DTO boundary) → domain services (`internal/auth`, `internal/sync`, `internal/admin`) → `internal/store/db` (sqlc-generated queries) → PostgreSQL. `internal/apicontract` holds OpenAPI-generated types; `api/openapi.yaml` is the source of truth for the wire contract.
+**Request path**: `src/index.ts` (`fetch` and `scheduled`) → `src/app.ts` (config, routing, auth, rate limit, CORS and security headers, logging, error responses) → route tables in `src/routes.ts`, `src/{auth,sync,admin}/routes.ts`, `src/sync/{history,stats}.ts` → services. A route is data: method, path, `auth` (`user`, `verified`, or `admin`), and `rateLimited`. Handlers throw `ApiError(status, code, message)`; anything else becomes a 500 with the route's `failureMessage`. `api/openapi.yaml` is the source of truth for the wire contract.
 
-**`internal/httpapi`**: One `Handler` struct wires all domain services and is mounted by `NewRouter` in `router.go`. Middleware order matters: request ID → access log (also feeds admin telemetry) → recoverer → timeout → security headers → CORS → optional compression. Auth-sensitive routes (`/v1/auth/*` except `link/{provider}`) sit behind a token-bucket IP rate limiter (`ratelimit.go`) that only trusts `X-Forwarded-For`/`X-Real-IP` when the direct peer is in `TRUSTED_PROXIES` — otherwise it uses `RemoteAddr` verbatim to avoid spoofing and proxy-induced global lockout. Everything under the second route group requires `h.authenticate`; sync/snapshot/stats/history additionally require `h.requireVerified`; admin stats require `h.requireAdmin`. Request bodies are capped (2MB) and decoded with `DisallowUnknownFields`.
+**Decoding** (`src/http.ts`): bodies are capped at 2 MB, unknown fields are rejected, and a missing or null field reads as its zero value, so services must validate required fields. Length limits are in UTF-8 bytes (`byteLength`).
 
-**`internal/auth`**: Email/password (Argon2id, PHC-format hash) plus Google-only federated OIDC login (`federated.go` — JWKS `KeySet`s are cached once in `NewOIDCVerifier`, never re-fetched per-request). Access tokens are short-lived HS256 JWTs (`tokens.go`); refresh tokens are opaque, stored only as SHA-256 hashes, and rotated per use within a `family_id` — presenting an already-revoked token triggers reuse detection and revokes the whole family. `SetPassword` (used by both forgot/reset and authenticated change-password flows) revokes all refresh tokens for the user. Federated identities are never auto-merged into an existing account by matching email; linking requires the authenticated `link/{provider}` endpoint. Apple sign-in / RS256 support has been removed — Google is the only provider and all locally-issued tokens are HS256.
+**Config** (`src/config.ts`): parsed from `env` on every request. Every `APP_ENV` except `development` demands a strong `JWT_SECRET` and forbids `LOG_ONE_TIME_LINKS`. An invalid configuration makes every request a 500.
 
-**`internal/sync`**: The core mutation/replication engine (`service.go`). `POST /v1/sync` combines mutation upload and incremental download in one Postgres transaction, guarded per-user by a transaction-scoped Postgres advisory lock (`pg_advisory_xact_lock`, keyed by an FNV-64a hash of the user ID) so concurrent syncs from the same user serialize instead of racing. Mutations are sorted deterministically (sessions before solves, then by entity UUID) before applying, to avoid lock-ordering deadlocks. Every entity carries an optimistic-concurrency `version`; a mismatched `base_version` yields a `conflict` outcome (never a silent server-side resolution). Mutation idempotency is enforced via `processed_mutations` — replays of the same mutation ID return the previously recorded outcome. Supports protocol v2 (`X-Sync-Protocol: 2` header) which slims delete/conflict payloads (`DeleteStub`/`ConflictStub`) to reduce bandwidth. `POST /v1/snapshot` (`snapshot.go`) is the bootstrap/recovery path when a client has no cursor or its cursor has expired (`cursor_expired`, HTTP 409) — it paginates full current state per entity type instead of replaying change-log history. `retention.go` runs a background loop (`RetentionService`, started in `main.go`, gracefully drained via `sync.WaitGroup` on shutdown) that prunes change-log rows once every device has acknowledged them or they exceed `INACTIVE_DEVICE_WINDOW`; `checkCursorNotExpired` in `service.go` must use the same window or a valid cursor could be pruned out from under a client. See [docs/sync-protocol.md](docs/sync-protocol.md) for the full client-facing protocol (mutation shape, conflict handling, cursors, snapshot pagination, CubeTimer enum mapping).
+### Database rules
 
-**`internal/admin`**: Request/error telemetry. Both `RecordRequestAsync` and `RecordErrorAsync` push onto bounded in-memory channels drained by a background `flushLoop` batching worker — never spawn a naked goroutine per request here, that was a prior incident (unbounded goroutines exhausting the pgx pool under an error storm). `Service.Shutdown()` must be wired up wherever a `Service` is constructed so buffered telemetry flushes before the pool closes.
+- **There are no interactive transactions.** `db.batch([...])` is the only atomic unit. Never read, decide in JavaScript, and write without protecting the decision: either express it in the SQL of the batch itself (see `refresh` in `src/auth/service.ts`), or put `guard(db, condition, ...)` first in the batch. `guard` violates a CHECK on the always-empty `tx_guard` table when the condition no longer holds, which rolls the whole batch back. Detect that with `isGuardFailure`. Unique constraints are the other safeguard (`isUniqueViolation`).
+- **Bulk values travel as one JSON parameter**: `json_each(?)` for reads, `jsonChunks` for writes. D1 allows 100 bound parameters and 100 KB of SQL per statement, 2 MB per value, and only a few terms in a compound SELECT.
+- Always bind values. Never interpolate data into SQL.
+- **Timestamps are fixed-width UTC text** with microseconds, `YYYY-MM-DDTHH:MM:SS.ffffffZ`, so text order is time order. Create them with `timestampFromMillis` or `parseTimestamp`, and pass them through `formatTimestamp` for the API. Never store another format or use SQLite's `datetime()`. `change_log.payload` and `processed_mutations.outcome` hold finished API JSON, which must not be formatted again.
+- UUIDs are lowercase text (`parseUUID` normalizes; iOS sends uppercase). Token hashes are lowercase hex SHA-256.
+- `change_log` uses AUTOINCREMENT because its ids are client cursors: an id must never be reused, not even after pruning. Ids start at 1,000,000,001, and the clients rely on it: they take a lower nonzero cursor as proof that an account was lost with the former server. Never number changes below that.
+- Every session, solve, device, mutation, and change row is scoped by the authenticated user id. There is no cross-user query path outside the admin statistics.
+- Migrations in `migrations/` run before the new code is deployed, so they must be compatible with the previous version. Never edit one that has been applied.
 
-**Data model conventions**: every session/solve/device/mutation/change-log row is scoped by the authenticated user ID — there is no cross-user query path. Deletes are soft (tombstones with a bumped version, `deleted_at` set); a delete against an already-deleted entity at the same version is idempotent (returns `accepted`, not a conflict). `change_log` is the single append-only journal that both `/v1/sync` and retention pruning operate over.
+### Auth (`src/auth`)
 
-**Config** (`internal/config/config.go`): all settings load from environment variables with validated defaults; production (`APP_ENV=production`) enforces additional invariants (non-default, ≥32-byte `JWT_SECRET`; `LOG_ONE_TIME_LINKS=false`). See `.env.example` for the full variable list and `README.md` for auth/SMTP/Google OAuth setup and production deployment steps (also see [docs/deployment.md](docs/deployment.md)).
+- Passwords are Argon2id PHC strings, hashed synchronously by one WASM instance per isolate. Unknown emails are checked against a dummy hash so that they take equally long. `credentials.ts` holds the rules shared with `scripts/create-admin.ts` and must stay importable from plain Node: no WASM, no Workers APIs.
+- Access tokens are HS256 JWTs whose issuer is `PUBLIC_URL`. Refresh tokens are opaque and rotate within a `family_id`. Reusing one within 30 seconds counts as a retry; later reuse revokes the family.
+- Changing or resetting a password revokes all refresh tokens. Login and password change guard on the password hash they verified.
+- Google is the only identity provider. A Google login never joins a *verified* account by email (409 `account_link_required`); linking needs the authenticated endpoint. It does take over an *unverified* account, discarding that account's password and tokens.
+- The rate limiter binding is keyed by client address (IPv6: its /64) on public routes and by user on authenticated ones, approximate, and counted per Cloudflare location.
 
-## Testing conventions
+### Sync (`src/sync`)
 
-- Files named `*_test.go` without a build tag are standard unit tests, including ones named `*_adversarial_test.go` (adversarial-style unit tests, not a separate build mode).
-- Files under `internal/integration/` carry `//go:build integration` and talk to a real PostgreSQL instance via `TEST_DATABASE_URL`; they self-skip when that env var is unset. `runMigrations` applies Goose migrations and the suite truncates tables between runs.
-- When changing sync/auth/admin behavior, check for a matching adversarial or integration test covering the exact failure mode before adding a new one — this codebase has been through a security/concurrency audit ([docs/AUDIT_REPORT.md](docs/AUDIT_REPORT.md)) and regressions in error wrapping, goroutine lifecycle, or advisory locking are the kind of thing that audit specifically hardened against.
+`service.ts` does the database work and `mutations.ts` decides in memory. A push:
+
+1. reads, in one batch, `users.sync_revision`, recorded outcomes, and the affected rows;
+2. applies the mutations in a fixed order, sessions before solves;
+3. writes everything and selects the page of changes in one batch, guarded by an unchanged `sync_revision`, which the batch also increments.
+
+If another push of that user committed in between, the guard fails and all steps are repeated with backoff. `sync_revision` is thus an optimistic per-user lock; every new write to synchronized tables must go through it. A request without mutations skips it.
+
+- A mismatched `base_version` yields `conflict` and is never resolved by the server. A solve that names a missing session is `rejected` on its own.
+- Outcomes are recorded per device and mutation id in `processed_mutations`, and a replay returns the recorded one.
+- Deletes are tombstones with a new version. Deleting an already deleted entity at its current version is `accepted` without a change.
+- `X-Sync-Protocol: 2` selects smaller delete and conflict payloads.
+- `snapshot.ts` serves bootstrap and recovery. Its cursor is fixed on the first page.
+- `retention.ts` prunes changes that every active device has acknowledged. It raises `users.pruned_before` first and deletes only below that mark. `CURSOR_EXPIRED` in `service.ts` rejects every cursor below the mark, `0` included, because the released clients start new devices at cursor `0` and use the snapshot only after a `cursor_expired`. It also rejects cursors outside the user's log. Never delete a change without raising the mark, or clients will silently miss changes.
+
+See [docs/sync-protocol.md](docs/sync-protocol.md) for the client-facing protocol.
+
+### Telemetry (`src/admin/telemetry.ts`)
+
+Request and error events go to bounded buffers in the isolate and are written in one batch by a delayed `waitUntil`. A request never waits for telemetry, and an isolate that is evicted loses at most a few seconds of it. The buffers are shared between requests, so they hold plain data only: `env`, `ctx`, and promises of one request must not be used by another.
+
+The hourly cron runs retention and telemetry cleanup. Every step runs even when another fails, and any failure marks the run as failed.
+
+## Tests
+
+Tests in `test/` run inside workerd through `@cloudflare/vitest-plugin`, against a local D1 with the real migrations (`test/setup.ts`). Storage is shared by the tests of a file, so create fresh users with `createUser()` and do not assume empty tables. `api()` in `test/helpers.ts` calls the Worker over HTTP with a new client address each time, which keeps the rate limiter out of the way.
+
+Races are tested deterministically by running the competing operation right before the write batch: `racing` in `test/auth-support.ts`, `interceptBatches` in `test/sync-helpers.ts`. Any change to a guarded batch needs such a test.
+
+## Operations
+
+[docs/deployment.md](docs/deployment.md) covers setup, releases, and backups. [docs/AUDIT_REPORT.md](docs/AUDIT_REPORT.md) is a historical audit of the former Go implementation.
