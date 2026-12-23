@@ -97,7 +97,7 @@ The command asks for an email and a password on the terminal, hashes the passwor
 
 ## Deployment
 
-[`docs/deployment.md`](docs/deployment.md) covers the first deployment, restoring a backup of the former server, releases, and backups. Pushing a `v*` tag tests, migrates, and deploys through [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml).
+[`docs/deployment.md`](docs/deployment.md) covers the first deployment, releases, and backups. Pushing a `v*` tag tests, migrates, and deploys through [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml).
 
 The **Workers Paid plan is required**: hashing one password takes far more CPU time than the free plan allows per request.
 

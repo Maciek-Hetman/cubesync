@@ -1,6 +1,6 @@
 # Deployment
 
-CubeSync runs as one Cloudflare Worker (`cubesync`) with one D1 database. This guide covers setting that up, restoring a backup of the former PostgreSQL server, and operating it afterwards.
+CubeSync runs as one Cloudflare Worker (`cubesync`) with one D1 database. This guide covers setting that up and operating it afterwards.
 
 Run all commands from a checkout of this repository after `npm ci`, with Node.js 22.18 or newer. `npx wrangler login` signs you in.
 
@@ -46,9 +46,7 @@ Run all commands from a checkout of this repository after `npm ci`, with Node.js
    curl https://cubesync.<your-subdomain>.workers.dev/health/ready   # {"status":"ready"}
    ```
 
-6. If there is a backup of the former server, [restore it](#restoring-a-backup-of-the-former-server) now. The import refuses a database that already has users.
-
-7. Connect the hostname: uncomment `routes` in `wrangler.jsonc`, then deploy from a terminal.
+6. Connect the hostname: uncomment `routes` in `wrangler.jsonc`, then deploy from a terminal.
 
    ```bash
    npm run deploy
@@ -56,67 +54,16 @@ Run all commands from a checkout of this repository after `npm ci`, with Node.js
 
    If `api.cubetimer.cc` still has a DNS record for the former server, Wrangler asks whether to replace it. Confirm. Creating the certificate can take a few minutes. The `workers.dev` address stops working. Commit the changes to `wrangler.jsonc`.
 
-8. Check the result, and watch a real client register and synchronize:
+7. Check the result, and watch a real client register and synchronize:
 
    ```bash
    curl https://api.cubetimer.cc/health/ready
    npx wrangler tail
    ```
 
-9. Create an admin account, if you want one: `npm run create-admin -- --remote`.
+8. Create an admin account, if you want one: `npm run create-admin -- --remote`.
 
 This Worker serves only the API. The web app at `cubetimer.cc`, which the former server also hosted, needs its own hosting.
-
-## Restoring a backup of the former server
-
-The former PostgreSQL server wrote daily backups named `cubesync-<time>.dump`. One of them restores all accounts, passwords, solves, and sessions up to that time. This needs Docker and `jq`. The files contain password hashes and email addresses, so keep them private and outside the repository.
-
-1. Load the backup into a temporary database:
-
-   ```bash
-   docker run -d --name cubesync-restore -e POSTGRES_HOST_AUTH_METHOD=trust postgres:18-alpine
-   sleep 10
-   docker exec cubesync-restore createdb -U postgres cubetimer
-   docker exec -i cubesync-restore pg_restore -U postgres -d cubetimer --no-owner --no-privileges --exit-on-error < cubesync-<time>.dump
-   ```
-
-   The export needs the final schema of the Go service. This must print `6`:
-
-   ```bash
-   docker exec cubesync-restore psql -U postgres -d cubetimer -Atc "SELECT max(version_id) FROM goose_db_version"
-   ```
-
-2. Export it. If this fails, it names the offending row and the file must not be imported.
-
-   ```bash
-   umask 077; mkdir -p ~/cubesync-migration
-   docker exec -i cubesync-restore psql -U postgres -d cubetimer -X -At -v ON_ERROR_STOP=1 -f - \
-     < scripts/export-postgres.sql > ~/cubesync-migration/cubesync.sql.partial \
-     && mv ~/cubesync-migration/cubesync.sql.partial ~/cubesync-migration/cubesync.sql
-   ```
-
-3. Import it. It is all or nothing: after an error the database is unchanged and the command can be repeated. `tx_guard_failed` means that the database already contains users.
-
-   ```bash
-   npx wrangler d1 execute DB --remote --file ~/cubesync-migration/cubesync.sql
-   ```
-
-4. Verify. `diff` must print nothing:
-
-   ```bash
-   docker exec -i cubesync-restore psql -U postgres -d cubetimer -XAt -f - \
-     < scripts/verify-migration.sql > ~/cubesync-migration/postgres.txt
-   npx wrangler d1 execute DB --remote --json --command "$(cat scripts/verify-migration.sql)" \
-     | jq -r '.[].results[].summary' > ~/cubesync-migration/d1.txt
-   diff ~/cubesync-migration/postgres.txt ~/cubesync-migration/d1.txt
-   ```
-
-5. Clean up: `docker rm -f -v cubesync-restore`, and delete `~/cubesync-migration` once you no longer need it.
-
-What to expect afterwards:
-
-- Users stay signed in if their refresh token is in the backup and has not expired. Everyone else signs in again with the same password. The old `JWT_SECRET` is not needed.
-- Whatever was synchronized after the backup exists only on the devices that hold it. They consider it synchronized and do not upload it again by themselves.
 
 ## Releases
 
@@ -160,7 +107,7 @@ npx wrangler d1 export DB --remote --output ~/backups/cubesync-$(date -u +%F).sq
 
 - **Logs:** `npx wrangler tail`, or the Worker's Observability page in the dashboard. Log entries are JSON with a `message` such as `http_request`, `request_failed`, or `verification_email_failed`.
 - **Maintenance:** a cron trigger runs hourly and prunes acknowledged changes, expired tokens, and old telemetry. A failed run is marked as failed on the Worker's cron events page.
-- **Rate limit:** the unauthenticated auth endpoints allow about 10 requests per minute and client address. The limit is approximate and counted separately in each Cloudflare location.
+- **Rate limit:** the unauthenticated auth endpoints allow about 10 requests per minute and client address (IPv6: per /64 network), changing a password and linking Google about 10 per minute and user. The limit is approximate and counted separately in each Cloudflare location.
 - **Rotating `JWT_SECRET`:** `npx wrangler secret put JWT_SECRET`. Nobody is signed out; clients get new access tokens with their refresh tokens.
 
 | Symptom | Cause |
