@@ -6,9 +6,15 @@ Run all commands from a checkout of this repository after `npm ci`, with Node.js
 
 ## Prerequisites
 
-- **The Workers Paid plan.** It is required. The free plan allows 10 ms of CPU time per request, and hashing one password with Argon2id takes far more. If the Worker was deployed before the upgrade, deploy it again afterwards.
+- **The Workers Paid plan.** It is required. The free plan allows 10 ms of CPU time per request, and hashing one password with Argon2id takes far more. It also sends email only to addresses verified in the account. If the Worker was deployed before the upgrade, deploy it again afterwards.
 - **`cubetimer.dev` as an active zone in the same Cloudflare account.** A Worker's custom domain only works there. The API is served at `https://api.cubetimer.dev`.
-- **A Resend API key**, and `mail.cubetimer.dev` verified as a sending domain in Resend. Add the DNS records it lists to the zone.
+- **`mail.cubetimer.dev` onboarded to Cloudflare Email Sending**, which adds the DNS records to the zone itself:
+
+  ```bash
+  npx wrangler email sending enable mail.cubetimer.dev
+  ```
+
+  Then turn off **Enable email preview** in the domain's settings (Compute > Email Service > Email Sending). It is on by default and keeps the sent messages, with their verification and password reset links, readable in the dashboard for about a week.
 - **The web app at `https://cubetimer.dev`**, deployed from the [CubeTimer-web](https://github.com/Maciek-Hetman/cubetimer-web/blob/main/docs/deployment.md) repository. Verification and password reset emails link to `CLIENT_URL/verify-email` and `CLIENT_URL/reset-password`, so nobody can finish registering by email without it.
 
 ## The former domain
@@ -44,7 +50,6 @@ The former server ran at `cubetimer.cc`, and its database is lost. Released apps
    ```bash
    openssl rand -base64 48
    npx wrangler secret put JWT_SECRET
-   npx wrangler secret put RESEND_API_KEY
    ```
 
    A confidential Google client also needs `GOOGLE_CLIENT_SECRET`.
@@ -138,4 +143,4 @@ An export contains the schema, so load it into a new, empty database without app
 | every request returns 500 | invalid configuration; `configuration_error` in the logs lists every problem |
 | `/health/ready` returns 503 | the database is unreachable or migrations have not been applied |
 | sign-in fails and the logs show an exceeded CPU limit | the account is on the free plan, or the Worker was not deployed again after upgrading |
-| 503 `email_delivery_failed` at registration | Resend refused the message: check `RESEND_API_KEY` and that the domain of `EMAIL_FROM` is verified |
+| 503 `email_delivery_failed` at registration | Cloudflare refused the message; `verification_email_failed` in the logs has the [error code](https://developers.cloudflare.com/email-service/api/send-emails/workers-api/#error-codes). `E_SENDER_DOMAIN_NOT_AVAILABLE`: the domain of `EMAIL_FROM` is not onboarded. `E_RECIPIENT_PLAN_RESTRICTED`: the account is on the free plan. `E_DAILY_LIMIT_EXCEEDED`: new accounts start with a low daily quota, and a higher one can be requested |

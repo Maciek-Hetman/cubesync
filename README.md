@@ -6,7 +6,7 @@ A small synchronization API for CubeTimer. Signed-in users keep solves and sessi
 
 - Cloudflare Workers, TypeScript without a web framework
 - Cloudflare D1 (SQLite)
-- Email/password (Argon2id) and Google authentication, email through Resend
+- Email/password (Argon2id) and Google authentication, email through Cloudflare Email Service
 - OpenAPI 3.1 contract with generated types
 - Vitest, running inside the Workers runtime
 
@@ -66,13 +66,12 @@ Plain settings are `vars` in [`wrangler.jsonc`](wrangler.jsonc). Secrets are set
 | `CLIENT_URL` | web app or deep link that receives verification and reset tokens |
 | `ALLOWED_ORIGINS` | comma-separated CORS origins |
 | `GOOGLE_CLIENT_IDS` | comma-separated accepted Google token audiences |
-| `EMAIL_FROM` | sender address, on a domain verified at Resend |
-| `LOG_ONE_TIME_LINKS` | development only: log emailed links when there is no `RESEND_API_KEY` |
+| `EMAIL_FROM` | bare sender address, on a domain onboarded to Cloudflare Email Sending |
+| `LOG_ONE_TIME_LINKS` | development only: log emailed links instead of sending them |
 | `ACCESS_TOKEN_TTL`, `REFRESH_TOKEN_TTL` | durations such as `15m` and `720h` |
 | `MAX_SYNC_MUTATIONS`, `MAX_SYNC_CHANGES`, `MAX_SYNC_RESPONSE_BYTES` | limits of one sync request |
 | `INACTIVE_DEVICE_WINDOW` | a device unseen for this long no longer holds back pruning of the change log |
 | `JWT_SECRET` (secret) | at least 32 bytes: `openssl rand -base64 48` |
-| `RESEND_API_KEY` (secret) | Resend API key |
 | `GOOGLE_CLIENT_SECRET` (secret) | only needed when a confidential Google client sends authorization codes |
 
 ### Email and password

@@ -37,7 +37,8 @@ interface UserRow {
   user_role: string;
 }
 
-export async function register({ env, config }: Deps, rawEmail: string, password: string): Promise<void> {
+export async function register(deps: Deps, rawEmail: string, password: string): Promise<void> {
+  const { DB } = deps.env;
   const email = normalizeEmail(rawEmail);
   if (!isValidEmail(email)) throw new ApiError(400, "invalid_email", "email address is invalid");
   validatePassword(password);
@@ -46,27 +47,28 @@ export async function register({ env, config }: Deps, rawEmail: string, password
   const id = crypto.randomUUID();
   const now = Date.now();
   try {
-    await env.DB.batch([
-      insertUser(env.DB, id, email, false, now),
-      storePassword(env.DB, id, passwordHash, now),
-      insertOneTimeToken(env.DB, id, "verify_email", token.hash, now),
+    await DB.batch([
+      insertUser(DB, id, email, false, now),
+      storePassword(DB, id, passwordHash, now),
+      insertOneTimeToken(DB, id, "verify_email", token.hash, now),
     ]);
   } catch (error) {
     if (!isUniqueViolation(error, "users.email")) throw error;
     throw new ApiError(409, "email_in_use", "an account already exists for this email");
   }
   try {
-    await sendVerification(config, email, token.raw);
+    await sendVerification(deps, email, token.raw);
   } catch (error) {
     console.error({ message: "verification_email_failed", error: String(error) });
     throw new ApiError(503, "email_delivery_failed", "account created, but verification email could not be sent");
   }
 }
 
-export async function resendVerification({ env, config }: Deps, rawEmail: string): Promise<void> {
-  const user = await findUserByEmail(env.DB, normalizeEmail(rawEmail));
+export async function resendVerification(deps: Deps, rawEmail: string): Promise<void> {
+  const { DB } = deps.env;
+  const user = await findUserByEmail(DB, normalizeEmail(rawEmail));
   if (!user || user.email_verified_at !== null) return;
-  await sendVerification(config, user.email, await replaceOneTimeToken(env.DB, user.id, "verify_email"));
+  await sendVerification(deps, user.email, await replaceOneTimeToken(DB, user.id, "verify_email"));
 }
 
 export async function verifyEmail(deps: Deps, rawToken: string): Promise<Session> {
@@ -146,10 +148,11 @@ export async function logout({ env }: Deps, rawToken: string): Promise<void> {
     .bind(timestampFromMillis(Date.now()), await tokenHash(rawToken)).run();
 }
 
-export async function forgotPassword({ env, config }: Deps, rawEmail: string): Promise<void> {
-  const user = await findUserByEmail(env.DB, normalizeEmail(rawEmail));
+export async function forgotPassword(deps: Deps, rawEmail: string): Promise<void> {
+  const { DB } = deps.env;
+  const user = await findUserByEmail(DB, normalizeEmail(rawEmail));
   if (!user) return;
-  await sendPasswordReset(config, user.email, await replaceOneTimeToken(env.DB, user.id, "reset_password"));
+  await sendPasswordReset(deps, user.email, await replaceOneTimeToken(DB, user.id, "reset_password"));
 }
 
 export async function resetPassword(deps: Deps, rawToken: string, newPassword: string): Promise<Session> {

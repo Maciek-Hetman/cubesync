@@ -120,7 +120,9 @@ describe("registration", () => {
   it("keeps the account when the email cannot be sent", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const email = newEmail();
-    await expect(service.register({ env, config: { ...config, logOneTimeLinks: false } }, email, PASSWORD))
+    const EMAIL = { send: () => Promise.reject(new Error("refused")) } as unknown as SendEmail;
+    const failing = { env: { ...env, EMAIL }, config: { ...config, logOneTimeLinks: false } };
+    await expect(service.register(failing, email, PASSWORD))
       .rejects.toMatchObject({
         status: 503, code: "email_delivery_failed",
         message: "account created, but verification email could not be sent",

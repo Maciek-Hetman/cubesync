@@ -10,7 +10,6 @@ export interface Config {
   allowedOrigins: string[];
   googleClientIDs: string[];
   googleClientSecret: string;
-  resendAPIKey: string;
   emailFrom: string;
   logOneTimeLinks: boolean;
   maxSyncMutations: number;
@@ -54,8 +53,7 @@ export function loadConfig(env: Partial<Record<keyof Env, unknown>>): Config {
     allowedOrigins: list("ALLOWED_ORIGINS"),
     googleClientIDs: list("GOOGLE_CLIENT_IDS"),
     googleClientSecret: text("GOOGLE_CLIENT_SECRET"),
-    resendAPIKey: text("RESEND_API_KEY"),
-    emailFrom: text("EMAIL_FROM", "CubeTimer <noreply@localhost>"),
+    emailFrom: text("EMAIL_FROM", "noreply@localhost"),
     logOneTimeLinks: text("LOG_ONE_TIME_LINKS", "false") === "true",
     maxSyncMutations: integer("MAX_SYNC_MUTATIONS", "500"),
     maxSyncChanges: integer("MAX_SYNC_CHANGES", "1000"),

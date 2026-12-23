@@ -16,7 +16,6 @@ export default defineConfig({
           GOOGLE_CLIENT_IDS: "test-client",
           GOOGLE_CLIENT_SECRET: "test-google-secret",
           JWT_SECRET: "integration-secret-that-is-at-least-32-bytes",
-          RESEND_API_KEY: "",
           LOG_ONE_TIME_LINKS: "true",
         },
       },

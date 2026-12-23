@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 CubeSync is the synchronization API of CubeTimer. It lets logged-in users keep solves and sessions consistent across Android, iOS, macOS, and web clients, with every client remaining fully usable offline. The server is a replication target and restore source, never a requirement for timing solves.
 
-Stack: one Cloudflare Worker in TypeScript without a web framework, D1 (SQLite), Resend for email. Runtime dependencies are only `jose` (JWT, JWKS) and `argon2id` (WASM). Node is used for tooling only; `src/` runs in workerd.
+Stack: one Cloudflare Worker in TypeScript without a web framework, D1 (SQLite), Cloudflare Email Service for email. Runtime dependencies are only `jose` (JWT, JWKS) and `argon2id` (WASM). Node is used for tooling only; `src/` runs in workerd.
 
 ## Commands
 
