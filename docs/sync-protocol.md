@@ -1,6 +1,6 @@
 # Synchronization protocol
 
-`POST /v1/sync` combines an upload and incremental download in one PostgreSQL transaction. Clients always keep their own local database; the server is a replication target and restore source, not a requirement for timing solves.
+`POST /v1/sync` combines an upload and incremental download in one atomic database operation: either all of it is committed or nothing is. Clients always keep their own local database; the server is a replication target and restore source, not a requirement for timing solves.
 
 ## Client state
 
@@ -26,7 +26,7 @@ A session contains:
 - start and optional end timestamp;
 - archived state.
 
-Solves may have no session. A referenced session must already exist or be included in the same request. Session mutations are applied before solve mutations.
+Solves may have no session. A referenced session must already exist or be created by the same request; otherwise that solve alone is `rejected` with code `invalid_session` and the rest of the request is unaffected. Session mutations are applied before solve mutations.
 
 ## Mutations
 
@@ -86,8 +86,8 @@ When `has_more` is true, immediately call sync again with `next_cursor`. An empt
 The backend limits sync response payloads by size (default 512KB). A page may return fewer changes than requested if it hits the byte budget, but it will set `has_more` to true.
 
 ### Cursor Expiry
-The server prunes old change rows that all devices have acknowledged, or that are older than the retention window (e.g., 90 days). 
-If a client requests a `cursor` that is older than the oldest retained change, the server returns an HTTP 409 Conflict with code `cursor_expired`.
+The server prunes change rows that every active device has acknowledged. A device that has not been seen for the retention window (90 days by default) no longer counts as active.
+If a client sends a `cursor` after which changes may already have been pruned, the server returns an HTTP 409 Conflict with code `cursor_expired`.
 The client must discard its local cursor and sync state, and perform a full bootstrap using the snapshot endpoint.
 
 ## Protocol v2 Negotiation
@@ -100,6 +100,8 @@ In v2, deletion changes and conflict payloads are minimized:
 ## Snapshot / Bootstrap Sync
 
 `POST /v1/snapshot` is used for initial sync on a new device or when recovering from `cursor_expired`.
+
+A new device must start here. `POST /v1/sync` with cursor `0` is always accepted, but it returns only the changes that are still in the log, so an account whose log has been pruned would look incomplete.
 It returns the latest state of all entities, bypassing the change log history.
 
 Request:

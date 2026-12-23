@@ -1,152 +1,106 @@
-# CubeTimer Sync Backend
+# CubeSync
 
-A small, self-hosted synchronization API for CubeTimer. Logged-in users can keep solves and client-managed sessions consistent across Android, iOS, macOS, and web clients while every client remains usable offline.
+A small synchronization API for CubeTimer. Signed-in users keep solves and sessions consistent across Android, iOS, macOS, and web clients, while every client remains fully usable offline.
 
 ## Stack
 
-- Go and Chi
-- PostgreSQL, pgx, and sqlc
-- Goose SQL migrations
-- OpenAPI 3.1 with generated Go contract types
-- Email/password and Google authentication
-- Docker Compose for local or single-VPS deployment
+- Cloudflare Workers, TypeScript without a web framework
+- Cloudflare D1 (SQLite)
+- Email/password (Argon2id) and Google authentication, email through Resend
+- OpenAPI 3.1 contract with generated types
+- Vitest, running inside the Workers runtime
 
-The service does not need Redis or a separate identity server. The required production containers are the API and PostgreSQL.
+There is nothing else to operate: no server, no container, no separate cache or identity service.
 
-## Quick start with Docker
+## Local development
 
-Requirements: Docker Engine with Compose v2.
-
-```bash
-cp .env.example .env
-docker compose up --build
-```
-
-The API listens on `http://127.0.0.1:43781` when `API_BIND=127.0.0.1`. Readiness is available at:
+Requires Node.js 22.18 or newer. No Cloudflare account is needed; D1 and the rate limiter run locally.
 
 ```bash
-curl http://127.0.0.1:43781/health/ready
+npm ci
+cp .dev.vars.example .dev.vars
+npm run db:migrate:local
+npm run dev
 ```
 
-## Run the published GHCR image
-
-The release workflow publishes the API and migration image to GHCR. The `v0.1.0` release is available as `0.1.0` (and `latest`):
+The API listens on `http://127.0.0.1:8787`:
 
 ```bash
-docker login ghcr.io
-cp .env.example .env
-export CUBESYNC_IMAGE=ghcr.io/maciek-hetman/cubesync:0.1.0
-docker compose pull
-docker compose up -d --no-build
+curl http://127.0.0.1:8787/health/ready
 ```
 
-Check the service with:
+With the example settings no email is sent: verification and password reset links are printed in the `npm run dev` output.
 
-```bash
-docker compose ps
-curl http://127.0.0.1:43781/health/ready
-```
+| Command | Purpose |
+| --- | --- |
+| `npm test` | run all tests |
+| `npm run typecheck` | check types |
+| `npm run generate` | regenerate `worker-configuration.d.ts` and `src/openapi.gen.ts` |
+| `npm run create-admin -- --local` | create an admin account in the local database |
 
-Use a GitHub token with `read:packages` when the GHCR package is private. To use another published version, change `CUBESYNC_IMAGE` before running `docker compose pull`.
-
-For a local SMTP inbox:
-
-```bash
-docker compose --profile dev-mail up --build
-```
-
-Then set `SMTP_HOST=mailpit`, `SMTP_PORT=1025`, and `SMTP_STARTTLS=false`. Mailpit is available at `http://127.0.0.1:8025`.
-
-## Local Go development
-
-Use a supported Go toolchain and a PostgreSQL database:
-
-```bash
-cp .env.example .env
-set -a; . ./.env; set +a
-go run ./cmd/api migrate
-go run ./cmd/api serve
-```
-
-Common commands:
-
-```bash
-make test
-make lint
-make generate
-```
-
-`make generate` reproduces sqlc queries under `internal/store/db` and OpenAPI models under `internal/apicontract`. Generated files are committed and checked in CI.
+Generated files are committed, and CI fails when they are out of date.
 
 ## API
 
 The source of truth is [`api/openapi.yaml`](api/openapi.yaml). Main endpoints:
 
-- `POST /v1/auth/register`
-- `POST /v1/auth/email/verify`
-- `POST /v1/auth/login`
-- `POST /v1/auth/refresh`
-- `POST /v1/auth/federated/google`
-- `POST /v1/auth/link/google`
+- `POST /v1/auth/register`, `/v1/auth/email/verify`, `/v1/auth/login`, `/v1/auth/refresh`
+- `POST /v1/auth/federated/google`, `POST /v1/auth/link/google`
 - `GET /v1/me`
-- `POST /v1/sync`
-- `GET /v1/admin/stats/overview`
-- `GET /v1/admin/stats/requests`
-- `GET /v1/admin/stats/errors`
+- `POST /v1/sync`, `POST /v1/snapshot`
+- `GET /v1/sessions`, `GET /v1/stats`
+- `GET /v1/admin/stats/overview`, `/requests`, `/errors`
 
-Access tokens are short-lived HMAC-signed JWTs. Refresh tokens are opaque, stored only as hashes, rotated on every use, and revoked as a family when reuse is detected.
+See [`docs/sync-protocol.md`](docs/sync-protocol.md) for the client algorithm, retries, conflicts, and the CubeTimer enum mapping.
 
-Admin statistics endpoints require an account with `user_role = admin`. There is no public role-management API. After migrations have been applied, create a new verified admin from a host with Docker access:
+Access tokens are short-lived HMAC-signed JWTs. Refresh tokens are opaque, stored only as hashes, rotated on use, and revoked as a family when reuse is detected.
 
-```bash
-docker compose exec api /usr/local/bin/cubing-sync create-admin
-docker exec -it <api-container> /usr/local/bin/cubing-sync create-admin
-```
+## Configuration
 
-The command prompts for an email, a password, and a password confirmation on a TTY. It does not accept credentials as flags or environment variables, does not create HTTP routes, and does not promote or modify an existing account. The new admin can sign in immediately with `POST /v1/auth/login`.
+Plain settings are `vars` in [`wrangler.jsonc`](wrangler.jsonc). Secrets are set with `npx wrangler secret put <NAME>` and never committed. Local overrides of both live in `.dev.vars`.
 
-Overview totals come from account and sync tables. Request and error series are hourly aggregates of completed HTTP traffic, excluding health checks and the statistics endpoints themselves. Query `from` and `to` as RFC3339 timestamps and `interval` as `hour` or `day`; the default window is the last 24 hours.
-
-See [`docs/sync-protocol.md`](docs/sync-protocol.md) for the client algorithm, retries, conflicts, and CubeTimer enum mapping.
-
-## Authentication configuration
+| Name | Meaning |
+| --- | --- |
+| `APP_ENV` | `production` enforces a strong `JWT_SECRET` and forbids `LOG_ONE_TIME_LINKS` |
+| `PUBLIC_URL` | public URL of this API; also the issuer of access tokens |
+| `CLIENT_URL` | web app or deep link that receives verification and reset tokens |
+| `ALLOWED_ORIGINS` | comma-separated CORS origins |
+| `GOOGLE_CLIENT_IDS` | comma-separated accepted Google token audiences |
+| `EMAIL_FROM` | sender address, on a domain verified at Resend |
+| `LOG_ONE_TIME_LINKS` | development only: log emailed links when there is no `RESEND_API_KEY` |
+| `ACCESS_TOKEN_TTL`, `REFRESH_TOKEN_TTL` | durations such as `15m` and `720h` |
+| `MAX_SYNC_MUTATIONS`, `MAX_SYNC_CHANGES`, `MAX_SYNC_RESPONSE_BYTES` | limits of one sync request |
+| `INACTIVE_DEVICE_WINDOW` | a device unseen for this long no longer holds back pruning of the change log |
+| `JWT_SECRET` (secret) | at least 32 bytes: `openssl rand -base64 48` |
+| `RESEND_API_KEY` (secret) | Resend API key |
+| `GOOGLE_CLIENT_SECRET` (secret) | only needed when a confidential Google client sends authorization codes |
 
 ### Email and password
 
-Passwords use Argon2id. New email accounts must verify their address before synchronization. Configure:
-
-- `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`
-- `SMTP_FROM`
-- `SMTP_STARTTLS=true` in production
-- `CLIENT_URL`, the deep-link or web-app base receiving verification and reset tokens
-
-The client extracts a token from the link and submits it to the appropriate API endpoint. The API deliberately does not consume secrets from a `GET` request, which avoids email-link prefetchers creating sessions.
-
-In development only, `LOG_ONE_TIME_LINKS=true` writes one-time URLs to structured logs. Production configuration rejects that setting.
+New email accounts must verify their address before they can synchronize. The client extracts the token from the emailed link and submits it to the API. The API deliberately does not accept tokens through `GET`, so link prefetchers cannot consume them.
 
 ### Google
 
-Create the appropriate Google OAuth clients and put every accepted token audience in the comma-separated `GOOGLE_CLIENT_IDS`. Native apps normally request an ID token for a server/web client ID. Set `GOOGLE_CLIENT_SECRET` when clients send authorization codes for server-side exchange.
+Put every accepted token audience in `GOOGLE_CLIENT_IDS`. Native apps normally request an ID token for a server or web client ID. A nonce is required: the client sends the value it also placed in the provider token's `nonce` claim.
 
-Federated authentication requires a nonce. The client must send the same value found in the provider token's `nonce` claim. Verify tokens in the platform SDK first, keep refresh tokens in Keychain/Keystore, and send API access tokens only in the `Authorization: Bearer` header.
+Accounts are never merged into a verified account merely because Google reports the same email. Sign in to the existing account and call the linking endpoint instead.
 
-Accounts are never merged merely because Google reports the same email as an existing account. Sign in to the existing account and call the authenticated linking endpoint.
+### Admin accounts
 
-## Production deployment
+The statistics endpoints require `user_role = admin`. No HTTP endpoint grants that role. Create an admin with:
 
-See [`docs/deployment.md`](docs/deployment.md) for VPS setup, HTTPS, secrets, upgrades, and PostgreSQL backup/restore. The production stack runs PostgreSQL, the Go API, and Caddy (configured via [`deploy/Caddyfile`](deploy/Caddyfile)) entirely within Docker Compose. Caddy can also serve CubeTimer-web static files for `WEB_DOMAIN` from `/var/www/cubetimer`.
+```bash
+npm run create-admin -- --remote
+```
 
-Tag releases (`v*`) publish to GHCR; [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml) SSHs to the VPS, bumps `CUBESYNC_IMAGE`, and runs `docker compose up -d --no-build`.
+The command asks for an email and a password on the terminal, hashes the password locally, and writes the account through Wrangler. It accepts no credentials as flags or environment variables and never changes an existing account.
 
-Minimum operational requirements:
+## Deployment
 
-1. Set `APP_ENV=production`, `DOMAIN=api.example.com`, and `WEB_DOMAIN=example.com`.
-2. Generate `JWT_SECRET` with `openssl rand -base64 48`.
-3. Set `LOG_ONE_TIME_LINKS=false` and configure SMTP.
-4. Bind the API to loopback with `API_BIND=127.0.0.1`.
-5. Expose HTTPS (ports 80/443) via the included Caddy container.
-6. Back up the PostgreSQL volume regularly and test restoration.
+[`docs/deployment.md`](docs/deployment.md) covers the first deployment, the move from the former VPS installation, releases, backups, and rollback. Pushing a `v*` tag tests, migrates, and deploys through [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml).
+
+The **Workers Paid plan is required**: hashing one password takes far more CPU time than the free plan allows per request.
 
 ## Data ownership and privacy
 
-Every session, solve, device, mutation, and change-log query is scoped by the authenticated user ID. The backend stores solve history and account email addresses; operators should publish a privacy policy before distributing clients.
+Every session, solve, device, mutation, and change-log query is scoped by the authenticated user ID. The service stores solve history and account email addresses; operators should publish a privacy policy before distributing clients.

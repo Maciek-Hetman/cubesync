@@ -205,6 +205,9 @@ paths:
   /v1/auth/federated/{provider}:
     post:
       operationId: federatedLogin
+      description: >-
+        A token the provider did not issue for this service, or that is expired, malformed, or carries another nonce,
+        is answered with 401 invalid_social_token. A failed authorization code exchange is 401 invalid_social_code.
       tags: [auth]
       parameters:
         - $ref: "#/components/parameters/Provider"
@@ -228,6 +231,7 @@ paths:
   /v1/auth/link/{provider}:
     post:
       operationId: linkFederatedIdentity
+      description: Provider tokens and codes are validated as in federatedLogin.
       tags: [auth]
       security:
         - bearerAuth: []
@@ -872,6 +876,9 @@ components:
         session_id:
           type: [string, "null"]
           format: uuid
+          description: >-
+            A session that exists on the server or is created by the same request. Otherwise this mutation alone is
+            rejected with invalid_session.
         duration_ms:
           type: integer
           format: int64
@@ -1001,6 +1008,7 @@ components:
         status:
           type: string
           enum: [accepted, rejected, conflict]
+          description: Each mutation is decided on its own; a rejection or conflict does not affect the others.
         version:
           type: integer
           format: int64
