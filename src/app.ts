@@ -90,9 +90,10 @@ async function dispatch(context: Context): Promise<{ response: Response; route: 
     if (route.auth) {
       user = await authenticate(request, config);
       authorize(user, route.auth);
+      if (route.rateLimited) await enforceRateLimit(env, `user:${user.userId}`);
       return { response: await route.handler({ ...context, user }), route: route.path };
     }
-    if (route.rateLimited) await enforceRateLimit(request, env);
+    if (route.rateLimited) await enforceRateLimit(env, clientNetwork(request));
     return { response: await route.handler(context), route: route.path };
   } catch (error) {
     let failure: ApiError;
@@ -131,9 +132,23 @@ function authorize(user: Principal, required: AuthedRoute["auth"]): void {
   }
 }
 
-async function enforceRateLimit(request: Request, env: Env): Promise<void> {
+/** The client's IPv4 address or IPv6 /64, which is the least that one IPv6 customer controls. */
+function clientNetwork(request: Request): string {
   // Cloudflare sets CF-Connecting-IP itself, so clients cannot spoof it.
-  const { success } = await env.AUTH_RATE_LIMITER.limit({ key: request.headers.get("CF-Connecting-IP") ?? "unknown" });
+  const address = request.headers.get("CF-Connecting-IP") ?? "unknown";
+  if (!address.includes(":")) return address;
+  const [head = "", tail] = address.split("::");
+  const groups = head === "" ? [] : head.split(":");
+  if (tail !== undefined) {
+    const after = tail === "" ? [] : tail.split(":");
+    while (groups.length + after.length < 8) groups.push("0");
+    groups.push(...after);
+  }
+  return groups.slice(0, 4).map((group) => group.toLowerCase().replace(/^0+(?=.)/, "")).join(":");
+}
+
+async function enforceRateLimit(env: Env, key: string): Promise<void> {
+  const { success } = await env.AUTH_RATE_LIMITER.limit({ key });
   if (!success) throw new ApiError(429, "rate_limited", "too many requests", { "Retry-After": "60" });
 }
 

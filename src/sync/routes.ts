@@ -1,4 +1,4 @@
-import { array, integer, type JSONObject, object, readJSON, type Route, string, uuid } from "../http.ts";
+import { ApiError, array, integer, type JSONObject, object, readJSON, type Route, string, uuid } from "../http.ts";
 import { decodeDevice } from "./device.ts";
 import type { Mutation } from "./mutations.ts";
 import { type SyncRequest, sync } from "./service.ts";
@@ -11,7 +11,7 @@ export const syncRoutes: Route[] = [
     auth: "verified",
     failureMessage: "synchronization could not be completed",
     handler: async ({ request, env, config, user }) => {
-      const body = await readJSON(request, decodeSyncRequest);
+      const body = await readJSON(request, (value) => decodeSyncRequest(value, config.maxSyncMutations));
       const slim = usesSlimPayloads(request.headers.get("X-Sync-Protocol"));
       return Response.json(await sync(env.DB, config, user.userId, body, slim));
     },
@@ -33,12 +33,17 @@ function usesSlimPayloads(header: string | null): boolean {
   return /^\+?\d+$/.test(header ?? "") && Number(header) >= 2;
 }
 
-function decodeSyncRequest(value: JSONObject): SyncRequest {
+function decodeSyncRequest(value: JSONObject, maxMutations: number): SyncRequest {
   const body = object(value, ["cursor", "device", "mutations", "limit"]);
+  const mutations = array(body, "mutations");
+  // Before decoding, because a body of empty objects would otherwise expand to a large part of the isolate's memory.
+  if (mutations.length > maxMutations) {
+    throw new ApiError(400, "too_many_mutations", `at most ${maxMutations} mutations are allowed`);
+  }
   return {
     cursor: integer(body, "cursor"),
     device: decodeDevice(body),
-    mutations: array(body, "mutations").map(decodeMutation),
+    mutations: mutations.map(decodeMutation),
     limit: integer(body, "limit"),
   };
 }

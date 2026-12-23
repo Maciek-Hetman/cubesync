@@ -41,7 +41,7 @@ export function loadConfig(env: Partial<Record<keyof Env, unknown>>): Config {
     return positive(key, /^[+-]?\d+$/.test(raw) ? Number(raw) : null, "integer", allowZero);
   };
 
-  // A Worker that forgot to set APP_ENV must fail closed, not run with development defaults.
+  // Fails closed: only an explicit "development" may run with development defaults.
   const environment = text("APP_ENV", "production");
   const rawSecret = text("JWT_SECRET");
   const config: Config = {
@@ -63,14 +63,14 @@ export function loadConfig(env: Partial<Record<keyof Env, unknown>>): Config {
     inactiveDeviceWindow: duration("INACTIVE_DEVICE_WINDOW", "2160h", true) || 90 * 24 * 3_600_000,
   };
 
-  if (environment === "production") {
-    if (rawSecret === "") problems.push("JWT_SECRET must be set in production (openssl rand -base64 48)");
+  if (environment !== "development") {
+    if (rawSecret === "") problems.push("JWT_SECRET must be set outside development (openssl rand -base64 48)");
     else if (rawSecret === DEVELOPMENT_JWT_SECRET) {
-      problems.push("JWT_SECRET must not use the development default in production (openssl rand -base64 48)");
+      problems.push("JWT_SECRET must not use the development default (openssl rand -base64 48)");
     } else if (config.jwtSecret.byteLength < 32) {
-      problems.push("JWT_SECRET must decode to at least 32 bytes in production");
+      problems.push("JWT_SECRET must decode to at least 32 bytes");
     }
-    if (config.logOneTimeLinks) problems.push("LOG_ONE_TIME_LINKS must be false in production");
+    if (config.logOneTimeLinks) problems.push("LOG_ONE_TIME_LINKS must be false outside development");
   }
   if (problems.length > 0) throw new Error(problems.join("; "));
   return config;

@@ -57,7 +57,7 @@ interface ChangeRow {
 export async function sync(
   db: D1Database, config: Config, userId: string, request: SyncRequest, slim: boolean,
 ): Promise<SyncResponse> {
-  validateRequest(request, config.maxSyncMutations);
+  validateRequest(request);
   const limit = request.limit > 0 && request.limit <= config.maxSyncChanges ? request.limit : config.maxSyncChanges;
   const { outcomes, rows } = request.mutations.length === 0
     ? await pull(db, config, userId, request, limit)
@@ -65,16 +65,13 @@ export async function sync(
   return { outcomes, ...changesPage(rows, request.cursor, limit, config.maxSyncResponseBytes, slim) };
 }
 
-function validateRequest({ cursor, device, mutations }: SyncRequest, maxMutations: number): void {
+function validateRequest({ cursor, device, mutations }: SyncRequest): void {
   if (cursor < 0) throw new ApiError(400, "invalid_cursor", "cursor cannot be negative");
   if (device.id === ZERO_UUID) throw new ApiError(400, "invalid_device", "device.id is required");
   if (byteLength(device.name) > MAX_DEVICE_NAME_BYTES || byteLength(device.platform) > MAX_DEVICE_PLATFORM_BYTES) {
     throw new ApiError(400, "invalid_device", "device metadata is too long");
   }
   rejectNulCharacters(device);
-  if (mutations.length > maxMutations) {
-    throw new ApiError(400, "too_many_mutations", `at most ${maxMutations} mutations are allowed`);
-  }
   const seen = new Set<string>();
   for (const { id } of mutations) {
     if (id === ZERO_UUID) throw new ApiError(400, "invalid_mutation_id", "every mutation id must be a non-zero UUID");

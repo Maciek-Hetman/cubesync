@@ -27,6 +27,8 @@
   "placement": { "mode": "smart" },
   "observability": { "enabled": true, "traces": { "enabled": true } },
   "upload_source_maps": true,
+  // Previews of old versions would keep using the production database and secrets.
+  "preview_urls": false,
   // Secrets (JWT_SECRET, RESEND_API_KEY, GOOGLE_CLIENT_SECRET) are set with
   // `npx wrangler secret put`. Local overrides live in .dev.vars.
   "vars": {

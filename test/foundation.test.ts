@@ -58,6 +58,7 @@ describe("config", () => {
   it.each([
     ["an unset environment without a secret", {}, "JWT_SECRET must be set"],
     ["an unset secret", { JWT_SECRET: "" }, "JWT_SECRET must be set"],
+    ["an unknown environment without a secret", { APP_ENV: "staging", JWT_SECRET: "" }, "JWT_SECRET must be set"],
     ["the development secret", { JWT_SECRET: "development-only-secret-change-me" }, "development default"],
     ["a short secret", { JWT_SECRET: btoa("short") }, "at least 32 bytes"],
     ["one-time link logging", { LOG_ONE_TIME_LINKS: "true" }, "LOG_ONE_TIME_LINKS"],

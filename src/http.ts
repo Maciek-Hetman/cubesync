@@ -42,11 +42,12 @@ interface RouteBase {
   path: string;
   /** Message of the 500 returned when the handler throws something other than ApiError. */
   failureMessage?: string;
+  /** Counts against the strict limit of the client address, or of the user on routes with `auth`. */
+  rateLimited?: boolean;
 }
 
 export interface PublicRoute extends RouteBase {
   auth?: undefined;
-  rateLimited?: boolean;
   handler: (context: Context) => Response | Promise<Response>;
 }
 

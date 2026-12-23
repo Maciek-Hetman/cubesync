@@ -419,7 +419,7 @@ describe("the account", () => {
   });
 });
 
-it("rate limits the public auth routes per client, but not linking", async () => {
+it("rate limits the public auth routes per client", async () => {
   const call = (path: string) =>
     api("POST", `/v1/auth/${path}`, { body: {}, headers: { "CF-Connecting-IP": "192.0.2.77" } });
   const paths = [
@@ -429,4 +429,26 @@ it("rate limits the public auth routes per client, but not linking", async () =>
   for (const path of [...paths, "logout"]) expect([path, (await call(path)).status]).not.toEqual([path, 429]);
   for (const path of paths) expect([path, (await call(path)).status]).toEqual([path, 429]);
   expect((await call("link/google")).status).toBe(401);
+});
+
+it("rate limits IPv6 clients by their /64 network", async () => {
+  const logout = async (address: string) =>
+    (await api("POST", "/v1/auth/logout", { body: {}, headers: { "CF-Connecting-IP": address } })).status;
+  for (const address of [
+    "2001:db8:0:7::1", "2001:DB8:0:7::2", "2001:0db8:0000:0007:1:2:3:4", "2001:db8::7:5:6:7:8", "2001:db8:0:7:ffff::",
+  ]) {
+    expect([await logout(address), await logout(address)]).toEqual([204, 204]);
+  }
+  expect(await logout("2001:db8:0:7:aaaa:bbbb:cccc:dddd")).toBe(429);
+  expect(await logout("2001:db8:0:8::1")).toBe(204);
+});
+
+it("rate limits password changes and linking per user, from any address", async () => {
+  const [user, other] = [await createUser(), await createUser()];
+  const attempt = async (token: string, i: number) =>
+    (await (i % 2 ? api("PUT", "/v1/me/password", { token, body: {} })
+      : api("POST", "/v1/auth/link/google", { token, body: {} }))).status;
+  for (let i = 0; i < 10; i++) expect(await attempt(user.token, i)).not.toBe(429);
+  expect([await attempt(user.token, 0), await attempt(user.token, 1)]).toEqual([429, 429]);
+  expect(await attempt(other.token, 0)).toBe(401);
 });

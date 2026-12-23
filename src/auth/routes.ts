@@ -91,7 +91,7 @@ export const authRoutes: Route[] = [
     },
   },
   {
-    method: "POST", path: "/v1/auth/link/{provider}", auth: "user",
+    method: "POST", path: "/v1/auth/link/{provider}", auth: "user", rateLimited: true,
     handler: async (context) => {
       const input = await readFederatedInput(context);
       await service.linkFederated(context, context.user.userId, context.params.provider!, input);
@@ -110,7 +110,7 @@ export const authRoutes: Route[] = [
     },
   },
   {
-    method: "PUT", path: "/v1/me/password", auth: "user",
+    method: "PUT", path: "/v1/me/password", auth: "user", rateLimited: true,
     handler: async (context) => {
       const { current_password, new_password } = await readStrings(context, "current_password", "new_password");
       await service.changePassword(context, context.user.userId, current_password, new_password);

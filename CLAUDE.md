@@ -27,11 +27,11 @@ npx wrangler deploy --dry-run    # bundle without deploying
 
 ## Architecture
 
-**Request path**: `src/index.ts` (`fetch` and `scheduled`) → `src/app.ts` (config, routing, auth, rate limit, CORS and security headers, logging, error responses) → route tables in `src/routes.ts`, `src/{auth,sync,admin}/routes.ts`, `src/sync/{history,stats}.ts` → services. A route is data: method, path, `auth` (`user`, `verified`, or `admin`), or `rateLimited` for public ones. Handlers throw `ApiError(status, code, message)`; anything else becomes a 500 with the route's `failureMessage`. `api/openapi.yaml` is the source of truth for the wire contract.
+**Request path**: `src/index.ts` (`fetch` and `scheduled`) → `src/app.ts` (config, routing, auth, rate limit, CORS and security headers, logging, error responses) → route tables in `src/routes.ts`, `src/{auth,sync,admin}/routes.ts`, `src/sync/{history,stats}.ts` → services. A route is data: method, path, `auth` (`user`, `verified`, or `admin`), and `rateLimited`. Handlers throw `ApiError(status, code, message)`; anything else becomes a 500 with the route's `failureMessage`. `api/openapi.yaml` is the source of truth for the wire contract.
 
 **Decoding** (`src/http.ts`): bodies are capped at 2 MB, unknown fields are rejected, and a missing or null field reads as its zero value, so services must validate required fields. Length limits are in UTF-8 bytes (`byteLength`).
 
-**Config** (`src/config.ts`): parsed from `env` on every request. Production, which is also the default when `APP_ENV` is missing, demands a strong `JWT_SECRET` and forbids `LOG_ONE_TIME_LINKS`. An invalid configuration makes every request a 500.
+**Config** (`src/config.ts`): parsed from `env` on every request. Every `APP_ENV` except `development` demands a strong `JWT_SECRET` and forbids `LOG_ONE_TIME_LINKS`. An invalid configuration makes every request a 500.
 
 ### Database rules
 
@@ -50,7 +50,7 @@ npx wrangler deploy --dry-run    # bundle without deploying
 - Access tokens are HS256 JWTs whose issuer is `PUBLIC_URL`. Refresh tokens are opaque and rotate within a `family_id`. Reusing one within 30 seconds counts as a retry; later reuse revokes the family.
 - Changing or resetting a password revokes all refresh tokens. Login and password change guard on the password hash they verified.
 - Google is the only identity provider. A Google login never joins a *verified* account by email (409 `account_link_required`); linking needs the authenticated endpoint. It does take over an *unverified* account, discarding that account's password and tokens.
-- The rate limiter binding is keyed by `CF-Connecting-IP`, approximate, and counted per Cloudflare location.
+- The rate limiter binding is keyed by client address (IPv6: its /64) on public routes and by user on authenticated ones, approximate, and counted per Cloudflare location.
 
 ### Sync (`src/sync`)
 
@@ -85,4 +85,4 @@ Races are tested deterministically by running the competing operation right befo
 
 ## Operations
 
-[docs/deployment.md](docs/deployment.md) covers setup, restoring a backup of the former PostgreSQL server, releases, and backups. `scripts/export-postgres.sql` and `scripts/verify-migration.sql` exist for that restore. [docs/AUDIT_REPORT.md](docs/AUDIT_REPORT.md) is a historical audit of the former Go implementation.
+[docs/deployment.md](docs/deployment.md) covers setup, releases, and backups. [docs/AUDIT_REPORT.md](docs/AUDIT_REPORT.md) is a historical audit of the former Go implementation.
