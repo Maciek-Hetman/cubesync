@@ -60,8 +60,8 @@ export async function sync(
   validateRequest(request);
   const limit = request.limit > 0 && request.limit <= config.maxSyncChanges ? request.limit : config.maxSyncChanges;
   const { outcomes, rows } = request.mutations.length === 0
-    ? await pull(db, config, userId, request, limit)
-    : await push(db, config, userId, request, limit, slim);
+    ? await pull(db, userId, request, limit)
+    : await push(db, userId, request, limit, slim);
   return { outcomes, ...changesPage(rows, request.cursor, limit, config.maxSyncResponseBytes, slim) };
 }
 
@@ -88,28 +88,31 @@ interface SyncData {
   rows: ChangeRow[];
 }
 
-// Whether changes after cursor ?2 of user ?1 may have been pruned. ?3 is the
-// activity cutoff, which must be the one retention uses. The oldest remaining
-// change is checked as well because the lowest acknowledged cursor falls again
-// when a new device appears after a prune. Retention always keeps the change at
-// the lowest acknowledged cursor, so an up-to-date client is never rejected.
-const CURSOR_EXPIRED = `coalesce(?2 > 0 AND (
-    ?2 < (SELECT min(last_ack_cursor) FROM devices WHERE user_id = ?1 AND last_seen_at > ?3)
-    OR ?2 < (SELECT min(change_id) FROM change_log WHERE user_id = ?1)
-  ), 0)`;
+// Whether a client at cursor ?2 of user ?1 needs a snapshot. Either changes after
+// the cursor may have been pruned (which includes cursor 0, so a new device cannot
+// mistake a pruned log for the whole account), or the cursor lies outside the
+// user's log, so this database never issued it: it comes from another server or
+// from before a restore. Retention always keeps the change at the lowest
+// acknowledged cursor, so an up-to-date client is never rejected.
+const CURSOR_EXPIRED = `(
+    ?2 < coalesce((SELECT pruned_before FROM users WHERE id = ?1), 0)
+    OR ?2 > 0 AND NOT (
+      EXISTS (SELECT 1 FROM change_log WHERE user_id = ?1 AND change_id <= ?2)
+      AND EXISTS (SELECT 1 FROM change_log WHERE user_id = ?1 AND change_id >= ?2)
+    )
+  )`;
 
 function cursorExpiredError(): ApiError {
   return new ApiError(409, "cursor_expired", "your sync cursor has expired; perform a full resync");
 }
 
 async function pull(
-  db: D1Database, config: Config, userId: string, { cursor, device }: SyncRequest, limit: number,
+  db: D1Database, userId: string, { cursor, device }: SyncRequest, limit: number,
 ): Promise<SyncData> {
-  const now = Date.now();
   try {
     const results = await db.batch([
-      guard(db, `NOT ${CURSOR_EXPIRED}`, userId, cursor, activityCutoff(config, now)),
-      upsertDevice(db, userId, device, cursor, timestampFromMillis(now)),
+      guard(db, `NOT ${CURSOR_EXPIRED}`, userId, cursor),
+      upsertDevice(db, userId, device, cursor, timestampFromMillis(Date.now())),
       selectChanges(db, userId, cursor, limit),
     ]);
     return { outcomes: [], rows: results.at(-1)!.results as ChangeRow[] };
@@ -124,24 +127,22 @@ async function pull(
  * increments users.sync_revision); otherwise everything is decided again.
  */
 async function push(
-  db: D1Database, config: Config, userId: string, request: SyncRequest, limit: number, slim: boolean,
+  db: D1Database, userId: string, request: SyncRequest, limit: number, slim: boolean,
 ): Promise<SyncData> {
   const { cursor, device } = request;
   const mutations = request.mutations.map(planMutation);
 
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
     if (attempt > 0) await scheduler.wait(Math.random() * Math.min(BASE_BACKOFF_MS * 2 ** attempt, MAX_BACKOFF_MS));
-    const millis = Date.now();
-    const cutoff = activityCutoff(config, millis);
-    const { revision, state } = await readState(db, userId, cursor, cutoff, device.id, mutations);
-    const now = timestampFromMillis(millis);
+    const now = timestampFromMillis(Date.now());
+    const { revision, state } = await readState(db, userId, cursor, device.id, mutations);
     const result = applyMutations(mutations, state, now, slim);
     try {
       const results = await db.batch([
         guard(
           db,
-          `EXISTS (SELECT 1 FROM users WHERE id = ?1 AND sync_revision = ?4) AND NOT ${CURSOR_EXPIRED}`,
-          userId, cursor, cutoff, revision,
+          `EXISTS (SELECT 1 FROM users WHERE id = ?1 AND sync_revision = ?3) AND NOT ${CURSOR_EXPIRED}`,
+          userId, cursor, revision,
         ),
         db.prepare("UPDATE users SET sync_revision = sync_revision + 1 WHERE id = ?").bind(userId),
         upsertDevice(db, userId, device, cursor, now),
@@ -158,7 +159,7 @@ async function push(
 
 /** Reads one consistent snapshot of everything the mutations depend on. */
 async function readState(
-  db: D1Database, userId: string, cursor: number, cutoff: string, deviceId: string,
+  db: D1Database, userId: string, cursor: number, deviceId: string,
   mutations: readonly PlannedMutation[],
 ): Promise<{ revision: number; state: SyncState }> {
   const sessionIds = new Set<string>();
@@ -173,7 +174,7 @@ async function readState(
 
   const results = await db.batch([
     db.prepare(`SELECT sync_revision, ${CURSOR_EXPIRED} AS expired FROM users WHERE id = ?1`)
-      .bind(userId, cursor, cutoff),
+      .bind(userId, cursor),
     db.prepare(
       `SELECT mutation_id, outcome FROM processed_mutations
        WHERE user_id = ? AND device_id = ? AND mutation_id IN (SELECT value FROM json_each(?))`,
@@ -277,8 +278,4 @@ function changesPage(
 function slimDelete(row: ChangeRow): string {
   const { deleted_at = null } = JSON.parse(row.payload) as { deleted_at?: string };
   return JSON.stringify({ id: row.entity_id, version: row.version, deleted_at });
-}
-
-function activityCutoff(config: Config, now: number): string {
-  return timestampFromMillis(now - config.inactiveDeviceWindow);
 }

@@ -1,9 +1,12 @@
+import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
+import { runRetention } from "../src/sync/retention.ts";
+import { sync as runSync } from "../src/sync/service.ts";
 import { timestampFromMillis } from "../src/time.ts";
-import { api, createUser } from "./helpers.ts";
+import { api, config, createUser } from "./helpers.ts";
 import {
-  changeLog, deletion, rawSync, rows, seedChanges, sessionUpsert, setDevice, solveUpsert, sync, testDevice,
-  type TestMutation, ZERO,
+  changeLog, deletion, interceptBatches, rawSync, rows, seedChanges, sessionUpsert, setDevice, solveUpsert, sync,
+  testDevice, type TestMutation, ZERO,
 } from "./sync-helpers.ts";
 
 const DAY = 24 * 3_600_000;
@@ -472,21 +475,62 @@ describe("cursor expiry", () => {
     body: { error: { code: "cursor_expired", message: "your sync cursor has expired; perform a full resync" } },
   };
 
-  it("rejects a cursor below what all active devices acknowledged, changing nothing", async () => {
+  it("rejects cursors with pruned changes after them, 0 included, changing nothing", async () => {
     const user = await createUser();
     const [active, stale] = [testDevice(), testDevice()];
     const ids = await seedChanges(user, 4);
     await setDevice(user, active, ids[2]!, daysAgo(1));
     await setDevice(user, stale, ids[0]!, daysAgo(91));
+    expect((await sync(user, testDevice(), { cursor: ids[1]! })).changes).toHaveLength(2);
+    await rows("DELETE FROM devices WHERE user_id = ? AND last_ack_cursor = ?", user.id, ids[1]);
+    await runRetention(env.DB, config, Date.now());
+
     const before = await rows("SELECT * FROM devices WHERE user_id = ? ORDER BY id", user.id);
-    for (const mutations of [[], [sessionUpsert()]]) {
-      expect(await rawSync(user, { ...stale, name: "Changed" }, { cursor: ids[1], mutations })).toMatchObject(expired);
+    for (const cursor of [0, ids[0], ids[1]]) {
+      for (const mutations of [[], [sessionUpsert()]]) {
+        expect(await rawSync(user, { ...stale, name: "Changed" }, { cursor, mutations })).toMatchObject(expired);
+      }
     }
     expect(await rows("SELECT * FROM devices WHERE user_id = ? ORDER BY id", user.id)).toEqual(before);
-    expect(await changeLog(user)).toHaveLength(4);
+    expect(await changeLog(user)).toHaveLength(2);
     expect(await rows("SELECT sync_revision FROM users WHERE id = ?", user.id)).toEqual([{ sync_revision: 0 }]);
 
     expect((await sync(user, stale, { cursor: ids[2]! })).changes).toHaveLength(1);
+  });
+
+  it("sends a second device that starts at cursor 0 to the snapshot once the log is pruned", async () => {
+    const user = await createUser();
+    const [phone, tablet] = [testDevice(), testDevice()];
+    const first = await sync(user, phone, { mutations: [solveUpsert(), solveUpsert(), solveUpsert()] });
+    await sync(user, phone, { cursor: first.next_cursor });
+    await runRetention(env.DB, config, Date.now());
+    for (const mutations of [[], [solveUpsert()]]) {
+      expect(await rawSync(user, tablet, { mutations })).toMatchObject(expired);
+    }
+    const { body } = await api("POST", "/v1/snapshot", { token: user.token, body: { device: tablet, entity: "solve" } });
+    expect(body.solves).toHaveLength(3);
+    const bootstrap = await api("POST", "/v1/snapshot", { token: user.token, body: { device: tablet } });
+    expect((await sync(user, tablet, { cursor: bootstrap.body.cursor, mutations: [solveUpsert()] })).changes).toHaveLength(1);
+  });
+
+  it("notices changes pruned between reading the state and writing", async () => {
+    const user = await createUser();
+    const ids = await seedChanges(user, 3);
+    const device = testDevice();
+    const mutation = sessionUpsert();
+    const db = interceptBatches(async (batch) => {
+      if (batch !== 2) return;
+      await setDevice(user, testDevice(), ids[2]!, daysAgo(0));
+      await runRetention(env.DB, config, Date.now());
+    });
+    await expect(runSync(db, config, user.id, {
+      device, cursor: ids[0]!, limit: 0,
+      mutations: [{
+        id: mutation.id, entity: "session", entityId: mutation.entity_id, operation: "upsert", baseVersion: 0,
+        data: mutation.data,
+      }],
+    }, false)).rejects.toMatchObject({ status: 409, code: "cursor_expired" });
+    expect(await rows("SELECT id FROM cube_sessions WHERE user_id = ?", user.id)).toEqual([]);
   });
 
   it("does not expire cursors held back by an active device", async () => {
@@ -495,18 +539,6 @@ describe("cursor expiry", () => {
     await setDevice(user, testDevice(), ids[3]!, daysAgo(1));
     await setDevice(user, testDevice(), ids[0]!, daysAgo(89));
     expect((await sync(user, testDevice(), { cursor: ids[0]! })).changes).toHaveLength(3);
-  });
-
-  it("detects pruned changes even after a new device joined", async () => {
-    const user = await createUser();
-    const ids = await seedChanges(user, 4);
-    await rows("DELETE FROM change_log WHERE user_id = ? AND change_id < ?", user.id, ids[2]);
-    await sync(user, testDevice());
-    for (const mutations of [[], [sessionUpsert()]]) {
-      expect(await rawSync(user, testDevice(), { cursor: ids[1], mutations })).toMatchObject(expired);
-    }
-    expect((await sync(user, testDevice(), { cursor: ids[2]! })).changes).toHaveLength(1);
-    expect((await sync(user, testDevice(), { cursor: 0 })).changes).toHaveLength(2);
   });
 
   it("accepts every genuine cursor when another user's changes are interleaved", async () => {
@@ -526,9 +558,29 @@ describe("cursor expiry", () => {
     }
   });
 
-  it("accepts any cursor of a user whose log is empty", async () => {
+  it("rejects cursors this database never issued", async () => {
     const user = await createUser();
-    const body = await sync(user, testDevice(), { cursor: 123_456 });
-    expect(body).toEqual({ outcomes: [], changes: [], next_cursor: 123_456, has_more: false });
+    const device = testDevice();
+    const old = 5_000;
+    // Before the account has any change, and when it is the first to push.
+    for (const mutations of [[], [solveUpsert(undefined, 7), solveUpsert()]]) {
+      expect(await rawSync(user, device, { cursor: old, mutations })).toMatchObject(expired);
+    }
+    const { next_cursor: cursor } = await sync(user, device, { mutations: [solveUpsert()] });
+    expect(await rawSync(user, device, { cursor: old })).toMatchObject(expired);
+    expect(await rawSync(user, device, { cursor: cursor + 1 })).toMatchObject(expired);
+    expect((await sync(user, device, { cursor })).changes).toEqual([]);
+  });
+
+  it("lets a device recover after the database was restored to an earlier time", async () => {
+    const user = await createUser();
+    const device = testDevice();
+    const { next_cursor: restored } = await sync(user, device, { mutations: [solveUpsert()] });
+    const { next_cursor: lost } = await sync(user, device, { cursor: restored, mutations: [solveUpsert()] });
+    await rows("DELETE FROM change_log WHERE user_id = ? AND change_id > ?", user.id, restored);
+    expect(await rawSync(user, device, { cursor: lost })).toMatchObject(expired);
+    const { body } = await api("POST", "/v1/snapshot", { token: user.token, body: { device } });
+    expect(body.cursor).toBe(restored);
+    expect((await sync(user, device, { cursor: restored, mutations: [solveUpsert()] })).changes).toHaveLength(1);
   });
 });

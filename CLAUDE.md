@@ -67,7 +67,7 @@ If another push of that user committed in between, the guard fails and all steps
 - Deletes are tombstones with a new version. Deleting an already deleted entity at its current version is `accepted` without a change.
 - `X-Sync-Protocol: 2` selects smaller delete and conflict payloads.
 - `snapshot.ts` serves bootstrap and recovery. Its cursor is fixed on the first page.
-- `retention.ts` prunes changes that every active device has acknowledged. The expiry check (`CURSOR_EXPIRED` in `service.ts`) relies on the same `inactiveDeviceWindow` and on the order in which rows are pruned. Change them together, or clients will silently miss changes.
+- `retention.ts` prunes changes that every active device has acknowledged. It raises `users.pruned_before` first and deletes only below that mark. `CURSOR_EXPIRED` in `service.ts` rejects every cursor below the mark, `0` included, because the released clients start new devices at cursor `0` and use the snapshot only after a `cursor_expired`. It also rejects cursors outside the user's log. Never delete a change without raising the mark, or clients will silently miss changes.
 
 See [docs/sync-protocol.md](docs/sync-protocol.md) for the client-facing protocol.
 

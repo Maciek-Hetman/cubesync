@@ -13,6 +13,8 @@ CREATE TABLE users (
     user_role TEXT NOT NULL DEFAULT 'user' CHECK (user_role IN ('user', 'admin')),
     -- Optimistic lock that serializes one user's mutation syncs. See src/sync/service.ts.
     sync_revision INTEGER NOT NULL DEFAULT 0,
+    -- Changes of this user with a lower change_id may have been pruned from change_log.
+    pruned_before INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 ) WITHOUT ROWID;
@@ -135,7 +137,7 @@ CREATE TABLE change_log (
 );
 CREATE INDEX change_log_user_cursor_idx ON change_log (user_id, change_id);
 -- Clients may still hold cursors from the former PostgreSQL server. Starting far
--- above them keeps such a cursor from hiding new changes.
+-- above them makes such a cursor recognizable: it precedes every change.
 INSERT INTO sqlite_sequence (name, seq) VALUES ('change_log', 1000000000);
 
 CREATE TABLE request_stats_hourly (

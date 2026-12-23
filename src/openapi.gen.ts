@@ -20,6 +20,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getServiceInfo"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/health/ready": {
         parameters: {
             query?: never;
@@ -239,6 +255,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
+        /** @description 409 cursor_expired means that the client must bootstrap with POST /v1/snapshot before it synchronizes again; nothing was applied. See docs/sync-protocol.md. */
         post: operations["synchronize"];
         delete?: never;
         options?: never;
@@ -342,6 +359,9 @@ export interface paths {
                         "application/json": components["schemas"]["SnapshotResponse"];
                     };
                 };
+                400: components["responses"]["Error"];
+                401: components["responses"]["Error"];
+                403: components["responses"]["Error"];
             };
         };
         delete?: never;
@@ -378,6 +398,8 @@ export interface paths {
                         "application/json": components["schemas"]["StatsResponse"];
                     };
                 };
+                401: components["responses"]["Error"];
+                403: components["responses"]["Error"];
             };
         };
         put?: never;
@@ -417,6 +439,9 @@ export interface paths {
                         "application/json": components["schemas"]["PaginatedSessionsResponse"];
                     };
                 };
+                400: components["responses"]["Error"];
+                401: components["responses"]["Error"];
+                403: components["responses"]["Error"];
             };
         };
         put?: never;
@@ -458,6 +483,9 @@ export interface paths {
                         "application/json": components["schemas"]["PaginatedSolvesResponse"];
                     };
                 };
+                400: components["responses"]["Error"];
+                401: components["responses"]["Error"];
+                403: components["responses"]["Error"];
             };
         };
         put?: never;
@@ -887,6 +915,29 @@ export interface operations {
             };
         };
     };
+    getServiceInfo: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Name and version of the API */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        name: string;
+                        version: string;
+                    };
+                };
+            };
+        };
+    };
     ready: {
         parameters: {
             query?: never;
@@ -932,6 +983,8 @@ export interface operations {
             };
             400: components["responses"]["Error"];
             409: components["responses"]["Error"];
+            429: components["responses"]["Error"];
+            503: components["responses"]["Error"];
         };
     };
     resendVerification: {
@@ -959,6 +1012,7 @@ export interface operations {
                     "application/json": components["schemas"]["Status"];
                 };
             };
+            400: components["responses"]["Error"];
             429: components["responses"]["Error"];
         };
     };
@@ -987,6 +1041,7 @@ export interface operations {
                 };
             };
             400: components["responses"]["Error"];
+            429: components["responses"]["Error"];
         };
     };
     login: {
@@ -1011,8 +1066,10 @@ export interface operations {
                     "application/json": components["schemas"]["AuthSession"];
                 };
             };
+            400: components["responses"]["Error"];
             401: components["responses"]["Error"];
             403: components["responses"]["Error"];
+            429: components["responses"]["Error"];
         };
     };
     refresh: {
@@ -1037,8 +1094,10 @@ export interface operations {
                     "application/json": components["schemas"]["AuthSession"];
                 };
             };
+            400: components["responses"]["Error"];
             401: components["responses"]["Error"];
             409: components["responses"]["Error"];
+            429: components["responses"]["Error"];
         };
     };
     logout: {
@@ -1061,6 +1120,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["Error"];
+            429: components["responses"]["Error"];
         };
     };
     forgotPassword: {
@@ -1088,6 +1149,8 @@ export interface operations {
                     "application/json": components["schemas"]["Status"];
                 };
             };
+            400: components["responses"]["Error"];
+            429: components["responses"]["Error"];
         };
     };
     resetPassword: {
@@ -1116,6 +1179,7 @@ export interface operations {
                 };
             };
             400: components["responses"]["Error"];
+            429: components["responses"]["Error"];
         };
     };
     federatedLogin: {
@@ -1142,8 +1206,10 @@ export interface operations {
                     "application/json": components["schemas"]["AuthSession"];
                 };
             };
+            400: components["responses"]["Error"];
             401: components["responses"]["Error"];
             409: components["responses"]["Error"];
+            429: components["responses"]["Error"];
         };
     };
     linkFederatedIdentity: {
@@ -1168,6 +1234,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["Error"];
             401: components["responses"]["Error"];
             409: components["responses"]["Error"];
             429: components["responses"]["Error"];
@@ -1242,7 +1309,10 @@ export interface operations {
     synchronize: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Version 2 or higher selects smaller delete changes and conflict outcomes. */
+                "X-Sync-Protocol"?: number;
+            };
             path?: never;
             cookie?: never;
         };
@@ -1264,6 +1334,7 @@ export interface operations {
             400: components["responses"]["Error"];
             401: components["responses"]["Error"];
             403: components["responses"]["Error"];
+            409: components["responses"]["Error"];
         };
     };
     getAdminOverviewStats: {

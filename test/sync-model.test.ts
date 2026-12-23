@@ -59,7 +59,7 @@ class Model {
   readonly entities = new Map<string, Entity>();
   readonly clients: Client[] = [];
   log: LogEntry[] = [];
-  pruned = false;
+  prunedBefore = 0;
   readonly user: TestUser;
   readonly next: (max: number) => number;
   readonly ids = { session: [] as string[], solve: [] as string[] };
@@ -137,13 +137,10 @@ class Model {
   }
 
   isExpired(cursor: number): boolean {
-    const acks = this.clients.filter((client) => client.registered && client.active).map((client) => client.ack);
-    return cursor > 0 && ((acks.length > 0 && cursor < Math.min(...acks)) || cursor < (this.log[0]?.id ?? 0));
+    return cursor < this.prunedBefore;
   }
 
   async sync(client: Client, count: number): Promise<void> {
-    // Cursor 0 never expires, so a client without a cursor has to start from a snapshot.
-    if (client.cursor === 0 && this.pruned) await this.bootstrap(client);
     const mutations = [...new Map(
       Array.from({ length: count }, () => this.randomMutation(client)).map((mutation) => [mutation.id, mutation]),
     ).values()];
@@ -225,7 +222,7 @@ class Model {
     const acks = this.clients.filter((client) => client.registered && client.active).map((client) => client.ack);
     if (acks.length === 0) return;
     const kept = this.log.filter((entry) => entry.id >= Math.min(...acks));
-    this.pruned ||= kept.length < this.log.length;
+    if (kept.length < this.log.length) this.prunedBefore = Math.min(...acks);
     this.log = kept;
   }
 

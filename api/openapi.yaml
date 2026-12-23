@@ -17,6 +17,23 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Health"
+  /v1:
+    get:
+      operationId: getServiceInfo
+      tags: [system]
+      responses:
+        "200":
+          description: Name and version of the API
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [name, version]
+                properties:
+                  name:
+                    type: string
+                  version:
+                    type: string
   /health/ready:
     get:
       operationId: ready
@@ -51,6 +68,10 @@ paths:
           $ref: "#/components/responses/Error"
         "409":
           $ref: "#/components/responses/Error"
+        "429":
+          $ref: "#/components/responses/Error"
+        "503":
+          $ref: "#/components/responses/Error"
   /v1/auth/email/resend:
     post:
       operationId: resendVerification
@@ -73,6 +94,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Status"
+        "400":
+          $ref: "#/components/responses/Error"
         "429":
           $ref: "#/components/responses/Error"
   /v1/auth/email/verify:
@@ -98,6 +121,8 @@ paths:
                 $ref: "#/components/schemas/AuthSession"
         "400":
           $ref: "#/components/responses/Error"
+        "429":
+          $ref: "#/components/responses/Error"
   /v1/auth/login:
     post:
       operationId: login
@@ -115,9 +140,13 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/AuthSession"
+        "400":
+          $ref: "#/components/responses/Error"
         "401":
           $ref: "#/components/responses/Error"
         "403":
+          $ref: "#/components/responses/Error"
+        "429":
           $ref: "#/components/responses/Error"
   /v1/auth/refresh:
     post:
@@ -136,9 +165,13 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/AuthSession"
+        "400":
+          $ref: "#/components/responses/Error"
         "401":
           $ref: "#/components/responses/Error"
         "409":
+          $ref: "#/components/responses/Error"
+        "429":
           $ref: "#/components/responses/Error"
   /v1/auth/logout:
     post:
@@ -153,6 +186,10 @@ paths:
       responses:
         "204":
           description: Refresh token revoked
+        "400":
+          $ref: "#/components/responses/Error"
+        "429":
+          $ref: "#/components/responses/Error"
   /v1/auth/password/forgot:
     post:
       operationId: forgotPassword
@@ -175,6 +212,10 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Status"
+        "400":
+          $ref: "#/components/responses/Error"
+        "429":
+          $ref: "#/components/responses/Error"
   /v1/auth/password/reset:
     post:
       operationId: resetPassword
@@ -202,6 +243,8 @@ paths:
                 $ref: "#/components/schemas/AuthSession"
         "400":
           $ref: "#/components/responses/Error"
+        "429":
+          $ref: "#/components/responses/Error"
   /v1/auth/federated/{provider}:
     post:
       operationId: federatedLogin
@@ -224,9 +267,13 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/AuthSession"
+        "400":
+          $ref: "#/components/responses/Error"
         "401":
           $ref: "#/components/responses/Error"
         "409":
+          $ref: "#/components/responses/Error"
+        "429":
           $ref: "#/components/responses/Error"
   /v1/auth/link/{provider}:
     post:
@@ -246,6 +293,8 @@ paths:
       responses:
         "204":
           description: Identity linked
+        "400":
+          $ref: "#/components/responses/Error"
         "401":
           $ref: "#/components/responses/Error"
         "409":
@@ -303,9 +352,19 @@ paths:
   /v1/sync:
     post:
       operationId: synchronize
+      description: >-
+        409 cursor_expired means that the client must bootstrap with POST /v1/snapshot before it synchronizes again;
+        nothing was applied. See docs/sync-protocol.md.
       tags: [sync]
       security:
         - bearerAuth: []
+      parameters:
+        - name: X-Sync-Protocol
+          in: header
+          required: false
+          schema:
+            type: integer
+          description: Version 2 or higher selects smaller delete changes and conflict outcomes.
       requestBody:
         required: true
         content:
@@ -324,6 +383,8 @@ paths:
         "401":
           $ref: "#/components/responses/Error"
         "403":
+          $ref: "#/components/responses/Error"
+        "409":
           $ref: "#/components/responses/Error"
   /v1/admin/stats/overview:
     get:
@@ -449,6 +510,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/SnapshotResponse"
+        "400":
+          $ref: "#/components/responses/Error"
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
   /v1/stats:
     get:
       summary: Get user statistics
@@ -467,6 +534,10 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/StatsResponse"
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
   /v1/sessions:
     get:
       summary: List sessions paginated
@@ -490,6 +561,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/PaginatedSessionsResponse"
+        "400":
+          $ref: "#/components/responses/Error"
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
   "/v1/sessions/{id}/solves":
     get:
       summary: List solves for session paginated
@@ -519,6 +596,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/PaginatedSolvesResponse"
+        "400":
+          $ref: "#/components/responses/Error"
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
 components:
   securitySchemes:
     bearerAuth:
@@ -1021,7 +1104,7 @@ components:
         message:
           type: string
         current:
-          oneOf:
+          anyOf:
             - $ref: "#/components/schemas/Session"
             - $ref: "#/components/schemas/Solve"
             - $ref: "#/components/schemas/ConflictStub"
@@ -1045,7 +1128,7 @@ components:
           type: integer
           format: int64
         data:
-          oneOf:
+          anyOf:
             - $ref: "#/components/schemas/Session"
             - $ref: "#/components/schemas/Solve"
             - $ref: "#/components/schemas/DeleteStub"

@@ -57,7 +57,7 @@ Use `base_version: 0` for a new entity. For updates and deletes, use the version
 Each outcome is one of:
 
 - `accepted`: commit the returned version locally and remove the mutation from the outbox;
-- `rejected`: fix or discard invalid local data based on `code`;
+- `rejected`: the mutation was not applied; act on `code`. `not_found` for an entity that exists locally means that this server never had it: create it again with `base_version: 0`. For other codes, fix or discard the invalid data;
 - `conflict`: the mutation was not applied; `current` contains the server record and version.
 
 The server never silently resolves a conflict using a device clock. A client can keep the server record, keep its local edit by creating a new mutation against the returned version, or ask the user.
@@ -87,8 +87,16 @@ The backend limits sync response payloads by size (default 512KB). A page may re
 
 ### Cursor Expiry
 The server prunes change rows that every active device has acknowledged. A device that has not been seen for the retention window (90 days by default) no longer counts as active.
-If a client sends a `cursor` after which changes may already have been pruned, the server returns an HTTP 409 Conflict with code `cursor_expired`.
-The client must discard its local cursor and sync state, and perform a full bootstrap using the snapshot endpoint.
+
+The server returns HTTP 409 with code `cursor_expired`, and applies nothing, when
+
+- changes after the `cursor` may have been pruned, which includes cursor `0` of a new device; or
+- the server never issued the cursor to this account, because it comes from another server or from before a database restore.
+
+The client must then bootstrap with the snapshot endpoint and continue from the snapshot's cursor:
+
+- Merge the snapshot into the local data. A record is deleted only when the server returns it with `deleted_at`. The server keeps every tombstone, so **a local record that is missing from a complete snapshot was never on this server. Never delete it**; upload it with `base_version: 0`.
+- Keep the outbox. Its mutations are sent again after the bootstrap.
 
 ## Protocol v2 Negotiation
 
@@ -101,8 +109,8 @@ In v2, deletion changes and conflict payloads are minimized:
 
 `POST /v1/snapshot` is used for initial sync on a new device or when recovering from `cursor_expired`.
 
-A new device must start here. `POST /v1/sync` with cursor `0` is always accepted, but it returns only the changes that are still in the log, so an account whose log has been pruned would look incomplete.
-It returns the latest state of all entities, bypassing the change log history.
+A new device can start here, or with `POST /v1/sync` and cursor `0`, which returns the whole history as changes or `cursor_expired` if part of it has been pruned.
+The snapshot returns the latest state of all entities, bypassing the change log history.
 
 Request:
 ```json
@@ -141,6 +149,17 @@ Pass `?limit=50` and `?cursor=...` to paginate. The `next_cursor` and `has_more`
 6. Back off with jitter after network errors or HTTP `429`/`5xx`.
 
 After first sign-in, enqueue all existing local sessions before their solves with `base_version: 0`. If the same UUID already exists remotely, the server returns a conflict instead of overwriting it.
+
+## Another account or a reset server
+
+Versions and cursors are only meaningful for one account on one server. Everything stored under another user id, including the id the same person had on a server that has since lost its database, has to be uploaded as new:
+
+1. Move the local records to the new user id, and set their versions and the cursor to `0`.
+2. Replace the queued mutations with one `base_version: 0` upsert per live session, then per live solve.
+
+Keeping an old version is dangerous: if it happens to equal the version on the new server, a stale edit is accepted and overwrites newer data.
+
+A server that lost its database no longer knows any refresh token and answers `401`. A client that then signs the user out must not hide or drop the records of the former account.
 
 ## Deletions
 

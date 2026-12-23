@@ -88,7 +88,7 @@ describe("change log", () => {
     for (const meta of results) expect(meta.rows_read).toBeLessThan(5 * meta.changes);
   });
 
-  it("deletes each user's oldest changes first, so a partial prune leaves no hidden gap", async () => {
+  it("expires cursors before it deletes, so a partial prune leaves no hidden gap", async () => {
     const user = await createUser();
     const ids = await seedChanges(user, 5_010);
     await setDevice(user, testDevice(), ids.at(-1)!, daysAgo(1));
@@ -98,11 +98,17 @@ describe("change log", () => {
       return run();
     });
     await expect(runRetention(db, config, now)).rejects.toThrow("interrupted");
-    expect(await remaining(user)).toEqual(ids.slice(5_000));
-    // A new device drops the lowest acknowledged cursor to 0.
-    await setDevice(user, testDevice(), 0, daysAgo(0));
-    expect((await rawSync(user, testDevice(), { cursor: ids[4_999] })).status).toBe(409);
-    expect((await rawSync(user, testDevice(), { cursor: ids[5_000] })).body.changes).toHaveLength(9);
+    expect(await remaining(user)).toHaveLength(10);
+    // A device that returns with an old cursor lowers the minimum again, but not the mark.
+    await setDevice(user, testDevice(), ids[5_005]!, daysAgo(0));
+    for (let run = 0; run < 2; run++) {
+      for (const cursor of [0, ids[4_999], ids[5_005], ids[5_008]]) {
+        expect((await rawSync(user, testDevice(), { cursor })).status).toBe(409);
+      }
+      expect((await rawSync(user, testDevice(), { cursor: ids[5_009] })).body.changes).toEqual([]);
+      await runRetention(env.DB, config, now);
+    }
+    expect(await remaining(user)).toEqual([ids[5_009]]);
   });
 
   it("expires exactly the cursors it pruned past, for devices of any age", async () => {
@@ -118,8 +124,6 @@ describe("change log", () => {
     await setDevice(user, away, cursors[0]!, daysAgo(120));
     await runRetention(env.DB, config, now);
     expect(await remaining(user)).toEqual(cursors.slice(2));
-    // A new device drops the lowest acknowledged cursor to 0.
-    await sync(user, testDevice());
     for (const [i, status] of [409, 409, 200, 200].entries()) {
       expect((await rawSync(user, away, { cursor: cursors[i] })).status).toBe(status);
     }
