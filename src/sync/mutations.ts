@@ -11,7 +11,7 @@ import { type SessionRow, sessionToJSON, type SolveRow, solveToJSON } from "./mo
 const MAX_NAME_BYTES = 120;
 const MAX_SCRAMBLE_BYTES = 4096;
 const MAX_SOLVE_DURATION_MS = 24 * 60 * 60 * 1000;
-const EVENTS = ["2x2", "3x3", "4x4", "5x5", "megaminx", "pyraminx"];
+const EVENTS = ["2x2", "3x3", "4x4", "5x5", "megaminx", "pyraminx", "square1"];
 const TIMING_DEVICES = ["keyboard", "external_timer", "smart_cube"];
 
 export interface Mutation {

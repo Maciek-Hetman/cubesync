@@ -180,6 +180,8 @@ Current Android mode mapping:
 | `MEGAMINX` | `megaminx` |
 | `PYRAMINX` | `pyraminx` |
 
+The API also accepts `square1`, which the web app uses. Android has no mode for it yet and shows such records as 3x3, but keeps their stored event.
+
 Penalty mapping:
 
 | Android value | API penalty |

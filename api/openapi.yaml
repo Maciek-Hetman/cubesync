@@ -1057,7 +1057,7 @@ components:
           format: date-time
     Event:
       type: string
-      enum: [2x2, 3x3, 4x4, 5x5, megaminx, pyraminx]
+      enum: [2x2, 3x3, 4x4, 5x5, megaminx, pyraminx, square1]
     TimingDevice:
       type: string
       enum: [keyboard, external_timer, smart_cube]
