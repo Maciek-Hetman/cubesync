@@ -23,8 +23,9 @@
   ],
   // Retention and telemetry cleanup. Off the hour to avoid the cron rush.
   "triggers": { "crons": ["17 * * * *"] },
-  // Requests make a few sequential D1 calls, so run near the database.
-  "placement": { "mode": "smart" },
+  // Requests make a few sequential D1 calls, so run near the database (Western Europe, served from London).
+  // Not "smart": that needs steady traffic from several regions and does nothing without it.
+  "placement": { "region": "aws:eu-west-2" },
   "observability": { "enabled": true, "traces": { "enabled": true } },
   "upload_source_maps": true,
   // Previews of old versions would keep using the production database and secrets.

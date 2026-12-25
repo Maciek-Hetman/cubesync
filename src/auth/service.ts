@@ -11,6 +11,8 @@ import { issueAccessToken, randomToken, tokenHash } from "./tokens.ts";
 const VERIFICATION_TOKEN_TTL_MS = 24 * 3_600_000;
 const PASSWORD_RESET_TTL_MS = 3_600_000;
 const REFRESH_REUSE_GRACE_MS = 30_000;
+/** Rows per table that one statement of an account deletion may delete. */
+const DELETION_CHUNK_ROWS = 5000;
 
 type Deps = Pick<Context, "env" | "config">;
 type TokenKind = "verify_email" | "reset_password";
@@ -272,9 +274,44 @@ export async function changePassword(
   }
 }
 
-/** Every other table references users with ON DELETE CASCADE. */
+/**
+ * Every other table references users with ON DELETE CASCADE, but D1 cannot
+ * delete hundreds of thousands of rows in one statement. So the large tables are
+ * first cut down to one chunk. If that is interrupted, the account still works
+ * and the deletion can be repeated: as in retention, pruned_before is raised
+ * before changes go, and the newest change stays to keep the log's cursors valid.
+ */
 export async function deleteAccount({ env }: Deps, userId: string): Promise<void> {
-  await env.DB.prepare("DELETE FROM users WHERE id = ?").bind(userId).run();
+  const { DB } = env;
+  const cutDown = [
+    DB.prepare(
+      `UPDATE users SET sync_revision = sync_revision + 1, pruned_before = max(
+         pruned_before, coalesce((SELECT max(change_id) FROM change_log WHERE user_id = ?1), 0)
+       ) WHERE id = ?1`,
+    ).bind(userId),
+    DB.prepare(
+      `DELETE FROM change_log WHERE change_id IN (
+         SELECT change_id FROM change_log
+         WHERE user_id = ?1 AND change_id < (SELECT pruned_before FROM users WHERE id = ?1) LIMIT ?2
+       )`,
+    ).bind(userId, DELETION_CHUNK_ROWS),
+    DB.prepare(
+      `DELETE FROM processed_mutations WHERE (user_id, device_id, mutation_id) IN (
+         SELECT user_id, device_id, mutation_id FROM processed_mutations WHERE user_id = ?1 LIMIT ?2
+       )`,
+    ).bind(userId, DELETION_CHUNK_ROWS),
+    // The last chunk of solves goes together with the user, so all but the largest accounts lose them atomically.
+    DB.prepare(
+      `DELETE FROM solves WHERE user_id = ?1 AND id IN (
+         SELECT id FROM solves WHERE user_id = ?1 ORDER BY id LIMIT ?2 OFFSET ?2
+       )`,
+    ).bind(userId, DELETION_CHUNK_ROWS),
+  ];
+  let results: D1Result[];
+  do {
+    results = await DB.batch(cutDown);
+  } while (results.some(({ meta }) => meta.changes >= DELETION_CHUNK_ROWS));
+  await DB.prepare("DELETE FROM users WHERE id = ?").bind(userId).run();
 }
 
 export async function getUser({ env }: Deps, userId: string): Promise<User> {

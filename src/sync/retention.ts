@@ -12,13 +12,13 @@ export async function runRetention(db: D1Database, config: Config, now: number):
   const tokensExpiredBefore = timestampFromMillis(now - EXPIRED_TOKEN_RETENTION_MS);
   const steps = [
     () => pruneChanges(db, activeSince),
-    // Outcomes too old to be replayed, of users whose active devices all have acknowledged something.
+    // Outcomes too old to be replayed, except of users with an active device that has not acknowledged anything.
     // The unary plus keeps SQLite on the created_at index.
     () => deleteInChunks(db.prepare(
       `DELETE FROM processed_mutations WHERE (user_id, device_id, mutation_id) IN (
          SELECT user_id, device_id, mutation_id FROM processed_mutations
-         WHERE created_at < ?1 AND +user_id IN (
-           SELECT user_id FROM devices WHERE last_seen_at > ?1 GROUP BY user_id HAVING min(last_ack_cursor) > 0
+         WHERE created_at < ?1 AND +user_id NOT IN (
+           SELECT user_id FROM devices WHERE last_seen_at > ?1 AND last_ack_cursor = 0
          )
          LIMIT ?2
        )`,

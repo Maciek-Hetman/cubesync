@@ -161,6 +161,7 @@ describe("HTTP boundary", () => {
     expect(allowed.status).toBe(204);
     expect(allowed.headers.get("Access-Control-Allow-Origin")).toBe("https://app.example.test");
     expect(allowed.headers.get("Access-Control-Allow-Methods")).toContain("PUT");
+    expect(allowed.headers.get("Access-Control-Max-Age")).toBe("7200");
     const denied = await api("OPTIONS", "/v1/sync", { headers: { Origin: "https://evil.example" } });
     expect(denied.headers.has("Access-Control-Allow-Origin")).toBe(false);
   });

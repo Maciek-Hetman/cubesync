@@ -105,7 +105,10 @@ export const authRoutes: Route[] = [
   {
     method: "DELETE", path: "/v1/me", auth: "user",
     handler: async (context) => {
-      await service.deleteAccount(context, context.user.userId);
+      const deletion = service.deleteAccount(context, context.user.userId);
+      // Large accounts take several steps, which should finish even if the client disconnects.
+      context.execution.waitUntil(deletion);
+      await deletion;
       return noContent();
     },
   },

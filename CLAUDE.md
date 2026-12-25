@@ -50,6 +50,7 @@ npx wrangler deploy --dry-run    # bundle without deploying
 - Access tokens are HS256 JWTs whose issuer is `PUBLIC_URL`. Refresh tokens are opaque and rotate within a `family_id`. Reusing one within 30 seconds counts as a retry; later reuse revokes the family.
 - Changing or resetting a password revokes all refresh tokens. Login and password change guard on the password hash they verified.
 - Google is the only identity provider. A Google login never joins a *verified* account by email (409 `account_link_required`); linking needs the authenticated endpoint. It does take over an *unverified* account, discarding that account's password and tokens.
+- Deleting an account first cuts its large tables down in chunks, because D1 cannot cascade over hundreds of thousands of rows in one statement. The account must stay consistent after every chunk.
 - The rate limiter binding is keyed by client address (IPv6: its /64) on public routes and by user on authenticated ones, approximate, and counted per Cloudflare location.
 
 ### Sync (`src/sync`)
@@ -65,6 +66,7 @@ If another push of that user committed in between, the guard fails and all steps
 - A mismatched `base_version` yields `conflict` and is never resolved by the server. A solve that names a missing session is `rejected` on its own.
 - Outcomes are recorded per device and mutation id in `processed_mutations`, and a replay returns the recorded one.
 - Deletes are tombstones with a new version. Deleting an already deleted entity at its current version is `accepted` without a change.
+- Devices are written only when something changed or `last_seen_at` is an hour old, so an idle pull writes nothing.
 - `X-Sync-Protocol: 2` selects smaller delete and conflict payloads.
 - `snapshot.ts` serves bootstrap and recovery. Its cursor is fixed on the first page.
 - `retention.ts` prunes changes that every active device has acknowledged. It raises `users.pruned_before` first and deletes only below that mark. `CURSOR_EXPIRED` in `service.ts` rejects every cursor below the mark, `0` included, because the released clients start new devices at cursor `0` and use the snapshot only after a `cursor_expired`. It also rejects cursors outside the user's log. Never delete a change without raising the mark, or clients will silently miss changes.
