@@ -64,9 +64,12 @@ export async function handleRequest(request: Request, env: Env, execution: Execu
     duration_ms: durationMs,
     request_id: request.headers.get("CF-Ray") ?? "",
   });
-  recordRequest(env, execution, {
-    method: request.method, route: result.route, status: result.response.status, durationMs,
-  });
+  // Preflights are not API usage, and counting them would cost database writes.
+  if (request.method !== "OPTIONS") {
+    recordRequest(env, execution, {
+      method: request.method, route: result.route, status: result.response.status, durationMs,
+    });
+  }
   return result.response;
 }
 
@@ -158,6 +161,8 @@ function setCORSHeaders(headers: Headers, origin: string | null, config: Config)
   headers.set("Vary", "Origin");
   headers.set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Sync-Protocol");
   headers.set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
+  // Two hours is the most that Chromium accepts. Without it, browsers repeat the preflight every few seconds.
+  headers.set("Access-Control-Max-Age", "7200");
 }
 
 function errorResponse(error: ApiError): Response {

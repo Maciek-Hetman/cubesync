@@ -1,4 +1,8 @@
 import { ApiError, type JSONObject, object, string, uuid } from "../http.ts";
+import { millisFromTimestamp, timestampFromMillis } from "../time.ts";
+
+/** How far `last_seen_at` may lag behind, so that polling without news does not write. */
+const LAST_SEEN_PRECISION_MS = 3_600_000;
 
 export interface Device {
   id: string;
@@ -29,6 +33,11 @@ export function upsertDevice(
        name = excluded.name,
        platform = excluded.platform,
        last_seen_at = excluded.last_seen_at,
-       last_ack_cursor = max(last_ack_cursor, excluded.last_ack_cursor)`,
-  ).bind(userId, device.id, device.name, device.platform, now, ackCursor);
+       last_ack_cursor = max(last_ack_cursor, excluded.last_ack_cursor)
+     WHERE excluded.last_ack_cursor > last_ack_cursor OR last_seen_at <= ?7
+       OR excluded.name <> name OR excluded.platform <> platform`,
+  ).bind(
+    userId, device.id, device.name, device.platform, now, ackCursor,
+    timestampFromMillis(millisFromTimestamp(now) - LAST_SEEN_PRECISION_MS),
+  );
 }

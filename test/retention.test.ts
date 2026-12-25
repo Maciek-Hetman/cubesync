@@ -131,7 +131,7 @@ describe("change log", () => {
 });
 
 describe("processed mutations", () => {
-  it("are pruned after the inactivity window for users whose active devices acknowledged something", async () => {
+  it("are pruned after the inactivity window unless an active device has not acknowledged anything", async () => {
     const [eligible, unacknowledged, idle] = [await createUser(), await createUser(), await createUser()];
     const users = [eligible, unacknowledged, idle];
     for (const user of users) {
@@ -146,7 +146,7 @@ describe("processed mutations", () => {
     await runRetention(env.DB, config, now);
     const counts = await Promise.all(users.map((user) =>
       rows("SELECT count(*) AS n FROM processed_mutations WHERE user_id = ?", user.id)));
-    expect(counts.map(([row]) => row!.n)).toEqual([1, 2, 2]);
+    expect(counts.map(([row]) => row!.n)).toEqual([1, 2, 1]);
   });
 });
 

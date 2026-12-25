@@ -467,6 +467,28 @@ describe("devices", () => {
     expect(row!.first_seen_at < daysAgo(29)).toBe(true);
     expect(row!.last_seen_at > daysAgo(1)).toBe(true);
   });
+
+  it("are written at most hourly while a client polls without news", async () => {
+    const user = await createUser();
+    const device = testDevice();
+    const [id] = await seedChanges(user, 1);
+    const minutesAgo = (minutes: number) => daysAgo(minutes / (24 * 60));
+    const lastSeen = async () => (await rows("SELECT last_seen_at FROM devices WHERE user_id = ?", user.id))[0]!.last_seen_at;
+    const recent = minutesAgo(58);
+    const seenAfter = async (lastSeenAt: string, polled = device) => {
+      await sync(user, device, { cursor: id! });
+      await setDevice(user, device, id!, lastSeenAt);
+      await sync(user, polled, { cursor: id! });
+      return lastSeen();
+    };
+    expect(await seenAfter(recent)).toBe(recent);
+    expect(await seenAfter(minutesAgo(61)) > minutesAgo(5)).toBe(true);
+    expect(await seenAfter(recent, { ...device, name: "Renamed" }) > minutesAgo(5)).toBe(true);
+    expect(await seenAfter(recent, { ...device, platform: "other" }) > minutesAgo(5)).toBe(true);
+    await setDevice(user, device, 0, recent);
+    await sync(user, device, { cursor: id! });
+    expect(await rows("SELECT last_ack_cursor FROM devices WHERE user_id = ?", user.id)).toEqual([{ last_ack_cursor: id }]);
+  });
 });
 
 describe("cursor expiry", () => {

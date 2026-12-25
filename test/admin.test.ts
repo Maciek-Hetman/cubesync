@@ -203,11 +203,12 @@ describe("telemetry", () => {
     expect((await statRows()).map((row) => row.status_code)).toEqual([201]);
   });
 
-  it("records real requests with their route pattern and user", async () => {
+  it("records real requests, but not preflights, with their route pattern and user", async () => {
     const user = await createUser();
     await api("GET", "/v1/sessions/nope/solves", { token: user.token });
     await api("GET", "/v1/sessions/nope/solves");
     await api("GET", "/missing");
+    await api("OPTIONS", "/v1/sync");
     await flushTelemetry(env.DB);
     expect((await statRows()).map((row) => [row.route, row.status_code, row.request_count])).toEqual([
       ["/v1/sessions/{id}/solves", 400, 1], ["/v1/sessions/{id}/solves", 401, 1], ["unmatched", 404, 1],

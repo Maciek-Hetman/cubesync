@@ -134,7 +134,8 @@ An export contains the schema, so load it into a new, empty database without app
 ## Operations
 
 - **Logs:** `npx wrangler tail`, or the Worker's Observability page in the dashboard. Log entries are JSON with a `message` such as `http_request`, `request_failed`, or `verification_email_failed`.
-- **Maintenance:** a cron trigger runs hourly and prunes acknowledged changes, expired tokens, and old telemetry. A failed run is marked as failed on the Worker's cron events page.
+- **Placement:** the Worker runs near the database, which `placement` in `wrangler.jsonc` pins to London. Change it when the database moves; `npx wrangler d1 execute DB --remote --json --command "SELECT 1"` reports the data center as `served_by_colo`.
+- **Maintenance:** a cron trigger runs hourly and prunes acknowledged changes, old mutation outcomes, expired tokens, and old telemetry. A failed run is marked as failed on the Worker's cron events page.
 - **Rate limit:** the unauthenticated auth endpoints allow about 10 requests per minute and client address (IPv6: per /64 network), changing a password and linking Google about 10 per minute and user. The limit is approximate and counted separately in each Cloudflare location.
 - **Rotating `JWT_SECRET`:** `npx wrangler secret put JWT_SECRET`. Nobody is signed out; clients get new access tokens with their refresh tokens.
 

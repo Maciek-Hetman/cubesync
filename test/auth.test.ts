@@ -5,6 +5,7 @@ import { parseAccessToken, tokenHash } from "../src/auth/tokens.ts";
 import { timestampFromMillis } from "../src/time.ts";
 import { deps, racing } from "./auth-support.ts";
 import { api, config, createUser } from "./helpers.ts";
+import { interceptBatches, rawSync, seedChanges, setDevice, solveUpsert, sync, testDevice } from "./sync-helpers.ts";
 
 const PASSWORD = "correct horse battery staple";
 const NEW_PASSWORD = "an even better password";
@@ -418,6 +419,47 @@ describe("the account", () => {
     expect(await api("GET", "/v1/me", { token: user.access }))
       .toMatchObject(failure(500, "internal_error", "request could not be completed"));
     expect((await api("DELETE", "/v1/me", { token: user.access })).status).toBe(204);
+  });
+
+  it("is deleted in chunks when it is large, and still works if that is interrupted", async () => {
+    const user = await createUser();
+    const device = testDevice();
+    const now = timestampFromMillis(Date.now());
+    const ids = await seedChanges(user, 12_000);
+    await setDevice(user, device, 0, now);
+    const numbers = "WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 12000)";
+    await env.DB.batch([
+      env.DB.prepare(
+        `INSERT INTO solves (user_id, id, duration_ms, penalty, solved_at, event, updated_at)
+         ${numbers} SELECT ?1, printf('%08x-0000-4000-8000-000000000000', i), 1, 'none', ?2, '3x3', ?2 FROM n`,
+      ).bind(user.id, now),
+      env.DB.prepare(
+        `INSERT INTO processed_mutations (user_id, device_id, mutation_id, outcome, created_at)
+         ${numbers} SELECT ?1, ?2, printf('%08x-0000-4000-8000-000000000000', i), '{}', ?3 FROM n`,
+      ).bind(user.id, device.id, now),
+    ]);
+    const left = () => Promise.all(["change_log", "processed_mutations", "solves"].map((table) => count(table, user.id)));
+
+    const interrupted = interceptBatches(async (batch) => {
+      if (batch === 2) throw new Error("interrupted");
+    });
+    await expect(service.deleteAccount({ env: { ...env, DB: interrupted }, config }, user.id)).rejects.toThrow("interrupted");
+    expect(await left()).toEqual([7000, 7000, 7000]);
+    // Changes are missing, so no older cursor may be accepted.
+    for (const cursor of [0, ids[4_999], ids.at(-2)]) expect((await rawSync(user, device, { cursor })).status).toBe(409);
+    const { body } = await api("POST", "/v1/snapshot", { token: user.token, body: { device } });
+    expect(body.cursor).toBe(ids.at(-1));
+    const pushed = await sync(user, device, { cursor: body.cursor, mutations: [solveUpsert()] });
+    expect(pushed.outcomes[0].status).toBe("accepted");
+
+    const beforeUser: (number | null)[][] = [];
+    const observed = interceptBatches(async () => {
+      beforeUser.push(await left());
+    });
+    await service.deleteAccount({ env: { ...env, DB: observed }, config }, user.id);
+    expect(beforeUser).toEqual([[7001, 7001, 7001], [2001, 2001, 5000]]);
+    expect(await left()).toEqual([0, 0, 0]);
+    expect(await env.DB.prepare("SELECT 1 FROM users WHERE id = ?").bind(user.id).first()).toBeNull();
   });
 });
 
