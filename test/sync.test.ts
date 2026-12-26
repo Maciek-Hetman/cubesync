@@ -173,6 +173,19 @@ describe("mutations", () => {
     expect(body.changes).toEqual([]);
   });
 
+  it("accepts Square-1 sessions and solves", async () => {
+    const session = sessionUpsert(undefined, 0, { event: "square1" });
+    const data = { event: "square1", scramble: "(-2, 3) / (5, 2) / (-3, 0) /", session_id: session.entity_id };
+    const solve = solveUpsert(undefined, 0, data);
+    const body = await sync(await createUser(), testDevice(), { mutations: [session, solve] });
+    expect(body.outcomes).toEqual([
+      { mutation_id: session.id, status: "accepted", version: 1 },
+      { mutation_id: solve.id, status: "accepted", version: 1 },
+    ]);
+    expect(body.changes[0].data).toMatchObject({ event: "square1" });
+    expect(body.changes[1].data).toMatchObject(data);
+  });
+
   it("accepts unknown fields and ignores echoed server fields", async () => {
     const mutation = solveUpsert(undefined, 0, {
       duration_ms: 86_400_000, scramble: "é".repeat(2048), timing_device: "smart_cube", future_field: { a: 1 },

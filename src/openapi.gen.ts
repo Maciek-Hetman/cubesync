@@ -715,7 +715,7 @@ export interface components {
             deleted_at?: string | null;
         };
         /** @enum {string} */
-        Event: "2x2" | "3x3" | "4x4" | "5x5" | "megaminx" | "pyraminx";
+        Event: "2x2" | "3x3" | "4x4" | "5x5" | "megaminx" | "pyraminx" | "square1";
         /** @enum {string} */
         TimingDevice: "keyboard" | "external_timer" | "smart_cube";
         Mutation: {
